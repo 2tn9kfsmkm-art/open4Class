@@ -168,6 +168,10 @@ DEFAULT_USER_SETTINGS = {
     'lesson_times': DEFAULT_LESSON_TIMES,
     'countdowns': DEFAULT_COUNTDOWNS,
     'theme_color': '#9B0D14',
+    # 自动更新：只在安装版生效；每天最多查一次；跳过某个版本后不再自动提示
+    'auto_check_update': True,
+    'last_update_check': '',
+    'skipped_version': '',
 }
 
 

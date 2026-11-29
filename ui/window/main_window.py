@@ -38,7 +38,7 @@ from services.loading import loadPool, wait_all
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, get_onduty_jobs, school_logo_path
+from config import load_user_settings, save_user_settings, get_onduty_jobs, school_logo_path
 from data.store import shared_store
 
 
@@ -164,6 +164,64 @@ class Main(wn_Main, QMainWindow):
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
+
+        # 启动后静默查一次更新（每天最多一次；失败不打扰）
+        self._update_checker = None
+        QTimer.singleShot(5000, self._start_auto_update_check)
+
+    # ---------- 自动更新 ----------
+    def _start_auto_update_check(self):
+        """开机自动检查更新：仅安装版、每天最多一次、失败静默。"""
+        try:
+            from services import updater
+            if not updater.is_installed_build():
+                return
+            cfg = load_user_settings()
+            if not cfg.get('auto_check_update', True):
+                return
+            if not updater.should_check(cfg.get('last_update_check', '')):
+                return
+
+            from ui.window.update_dialog import UpdateChecker
+            checker = UpdateChecker(self)
+            checker.found.connect(self._on_update_found)
+            checker.failed.connect(
+                lambda _msg: QTimer.singleShot(
+                    0, lambda: setattr(self, '_update_checker', None)))
+            self._update_checker = checker
+            checker.start()
+        except Exception as e:                  # noqa: BLE001
+            print(f'[update] 自动检查失败: {e!r}')
+            self._update_checker = None
+
+    def _on_update_found(self, release, current):
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateDialog
+
+        self._update_checker = None
+        self._remember_update_check()
+        if release.get('prerelease'):
+            return
+        version = release.get('version')
+        if not is_newer(version, current):
+            return
+        if load_user_settings().get('skipped_version') == version:
+            return                            # 这个版本用户已经点过「稍后」
+
+        dialog = UpdateDialog(release, current, self, can_auto_install=True)
+        if dialog.exec() != dialog.Accepted:
+            self._remember_update_check(skipped_version=version)
+
+    def _remember_update_check(self, **fields):
+        try:
+            from services import updater
+            cfg = load_user_settings()
+            cfg['last_update_check'] = updater.now_stamp()
+            cfg.update(fields)
+            save_user_settings(cfg)
+        except Exception:                       # noqa: BLE001
+            pass
 
     def reload_data(self):
         """重新跑一遍数据加载（重跑向导后调用）。"""

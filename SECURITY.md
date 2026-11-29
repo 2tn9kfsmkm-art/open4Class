@@ -30,8 +30,11 @@
 
 先说明这个程序**是什么**，很多「漏洞」在它的形态下不成立：
 
-- 纯本地单机应用，**不联网、没有服务器、没有账号体系**，不上传任何数据。
-- 没有自动更新，安装包由人手动下载、双击安装。
+- 纯本地单机应用：**没有服务器、没有账号体系**，不上传任何班级数据。
+- 只有两处会联网：① 向导里的「从云端导入」（用户主动输入传输账号）；
+  ② 检查更新（只 GET GitHub 的 Release 接口，可在设置 → 通用里关掉）。
+- 更新需要人确认：发现新版后，程序只下载安装包并校验 SHA-256，
+  **必须用户点「下载并安装」并再次确认才会运行安装器**，不会静默升级。
 - 安装在 `%LOCALAPPDATA%\ClassManager`（当前用户可写），数据在 `%APPDATA%\ClassManager`。
 - 只运行在当前登录用户权限下，不请求管理员。
 
@@ -39,6 +42,9 @@
 
 - **分发包被替换或篡改**：构造一个假的 `ClassManager-Setup-*.exe`。
   （程序没有代码签名，这是已知且已声明的限制，但仍欢迎报告更隐蔽的手法。）
+- **更新通道被劫持**：中间人替换下载内容，或伪造 Release 资产。
+  现有缓解：HTTPS、优先校验 GitHub 提供的 SHA-256、安装前必须用户确认；
+  如果发现能绕过其中任一条，请报告。
 - **导入路径处理**：Excel/CSV、分组、云端导入时是否可能写到预期目录之外，
   或读取不该读的文件。
 - **消息编辑器的 HTML 处理**：粘贴/导入的 HTML、图片是否可能被执行脚本、
@@ -96,9 +102,14 @@ days**, slower during holidays. Ping again if a week passes with no response.
 
 First, what this program **is** — many "vulnerabilities" don't apply to its shape:
 
-- A purely local desktop app. **No network access, no server, no accounts**; no
-  data is uploaded anywhere.
-- No auto-update. Installers are downloaded and double-clicked by hand.
+- A purely local desktop app: **no server, no accounts**; no class data is
+  uploaded anywhere.
+- Only two places touch the network: ① "cloud import" in the first-run wizard
+  (the user enters a transfer code); ② update checks (a GET to GitHub's release
+  API only, can be disabled in Settings → General).
+- Updates always need a human: after finding a new version the app downloads the
+  installer and verifies its SHA-256, then **the user must click "download and
+  install" and confirm again before anything runs**. There is no silent upgrade.
 - Installed to `%LOCALAPPDATA%\ClassManager` (writable by the current user); data
   lives in `%APPDATA%\ClassManager`.
 - Runs with the logged-in user's privileges and never requests administrator.
@@ -108,6 +119,10 @@ First, what this program **is** — many "vulnerabilities" don't apply to its sh
 - **Tampered distribution packages**: a fake `ClassManager-Setup-*.exe`.
   (The app is unsigned — a known and disclosed limitation — but subtler tricks
   are still worth reporting.)
+- **Update channel hijacking**: a man-in-the-middle swapping the download, or a
+  forged release asset. Current mitigations: HTTPS, SHA-256 from the GitHub API,
+  and an explicit user confirmation before installing. Report anything that
+  bypasses one of these.
 - **Import path handling**: whether Excel/CSV, group and cloud imports can write
   outside the intended directory or read unintended files.
 - **HTML handling in the message editor**: whether pasted/imported HTML or images

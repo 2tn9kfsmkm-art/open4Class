@@ -114,20 +114,30 @@ Inno Setup 自动生成卸载器，安装后在两个地方可见：
 > 本地复现，目前改为**本地编译、手动上传 Release**。原 workflow 见 git 历史
 > （`.github/workflows/release.yml`），修好后再恢复。
 
-
-打 tag 并推送（需要时手动）：
-
 ```powershell
-git tag -a v1.0.0 -m "首个安装包版本"
-git push origin v1.0.0
+git tag -a v1.0.2 -m "1.0.2"
+.\build.bat                                    # 版本号取最近的 tag
+& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" installer.iss
 ```
 
-推送后 GitHub Actions 自动：
+然后在 Releases 页面新建 tag `v1.0.2`，上传
+`installer\ClassManager-Setup-1.0.2.exe`。
 
-1. 在干净的 Windows 环境编译
-2. 生成安装包 + 便携版 zip
-3. 计算 SHA256
-4. 创建 Release 并附上三个文件
+### 3.1 自动更新对发布的要求
+
+程序启动后会向 GitHub 查询最新 release（每天最多一次，设置里可关掉）。
+发布时请满足：
+
+1. **标成 latest**（不要勾 pre-release），否则程序看不到这个版本
+2. **安装包文件名必须是 `ClassManager-Setup-X.Y.Z.exe`**，与 tag 数字一致 ——
+   程序靠这个文件名挑资产（`core/release.py` 的 `pick_setup_asset`）
+3. 上传后 GitHub 会为资产生成 `digest`（sha256），程序用它校验下载；
+   没有 digest 时会退化成「让用户自己确认」，仍然能装
+4. `version.txt` 由 `build.ps1` 按 tag 自动写入并打进包，**不要手工改**；
+   它不在版本库里（`.gitignore` 已忽略）
+
+> 早期版本（`v1.0.0` / `v1.0.1`）包里没有 `version.txt`，会被当成 `0.0.0-dev`，
+> 于是任何正式版都比它新 —— 这正好让老用户能收到第一次更新。
 
 ## 4. 验收清单
 

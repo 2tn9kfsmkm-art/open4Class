@@ -1075,6 +1075,32 @@ class GeneralWidget(SettingsWidgetBase):
         self.reset_btn.clicked.connect(self._load)
         self.save_btn.clicked.connect(self.save)
 
+        # ---------- 更新 ----------
+        update_line = QFrame()
+        update_line.setFrameShape(QFrame.HLine)
+        update_line.setStyleSheet('color: #E0E0E0;')
+        layout.addRow(update_line)
+
+        update_title = QLabel('更新')
+        update_title.setStyleSheet('font-size: 12pt; font-weight: bold;')
+        layout.addRow(update_title)
+
+        self.auto_update_cb = QCheckBox('启动时自动检查更新（每天最多一次）')
+        self.auto_update_cb.setToolTip(
+            '只向 GitHub 查询最新版本号；不上传班级数据，也不在后台自动安装')
+        layout.addRow('', self.auto_update_cb)
+
+        update_row = QHBoxLayout()
+        self.version_l = QLabel(f'当前版本 {_current_version()}')
+        self.version_l.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.update_btn = QPushButton('检查更新…')
+        self.update_btn.clicked.connect(self._on_check_update)
+        self._update_checker = None
+        update_row.addWidget(self.version_l)
+        update_row.addWidget(self.update_btn)
+        update_row.addStretch(1)
+        layout.addRow('', update_row)
+
         # ---------- 危险操作 ----------
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
@@ -1146,6 +1172,50 @@ class GeneralWidget(SettingsWidgetBase):
         else:
             from PySide6.QtWidgets import QApplication
             QApplication.instance().quit()
+
+    # ---------- 检查更新 ----------
+    def _on_check_update(self):
+        """手动检查更新：有新版本就打开更新窗口，否则提示已是最新。"""
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateChecker, UpdateDialog
+
+        if self._update_checker is not None:
+            return
+
+        self.update_btn.setEnabled(False)
+        self.update_btn.setText('正在检查…')
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        checker = UpdateChecker(self)
+
+        def restore():
+            QApplication.restoreOverrideCursor()
+            self.update_btn.setEnabled(True)
+            self.update_btn.setText('检查更新…')
+            # 延后一拍再放掉引用：当前还在它自己的信号里，立刻置空会让对象被回收
+            QTimer.singleShot(0, lambda: setattr(self, '_update_checker', None))
+
+        def on_found(release, current):
+            restore()
+            if release.get('prerelease') or not is_newer(release.get('version'), current):
+                QMessageBox.information(
+                    self, '检查更新', f'已经是最新版本（{current}）。')
+                return
+            dlg = UpdateDialog(release, current, self,
+                               can_auto_install=updater.is_installed_build())
+            dlg.exec()
+
+        def on_failed(message):
+            restore()
+            QMessageBox.warning(
+                self, '检查更新失败',
+                f'{message}\n\n可以稍后再试，或到发布页手动下载安装包。')
+
+        checker.found.connect(on_found)
+        checker.failed.connect(on_failed)
+        self._update_checker = checker
+        checker.start()
 
     # ---------- 导入模板 / 重跑向导 ----------
     def _on_template(self):
@@ -1329,6 +1399,7 @@ class GeneralWidget(SettingsWidgetBase):
         self.short_le.setText(cfg['class_short_name'])
         self.full_le.setText(cfg['class_full_name'])
         self.school_le.setText(cfg['school_name'])
+        self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
 
         self._theme_pending = None
         self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
@@ -1353,6 +1424,7 @@ class GeneralWidget(SettingsWidgetBase):
         cfg['class_short_name'] = self.short_le.text().strip()
         cfg['class_full_name'] = self.full_le.text().strip()
         cfg['school_name'] = self.school_le.text().strip()
+        cfg['auto_check_update'] = self.auto_update_cb.isChecked()
         if self._theme_pending:
             cfg['theme_color'] = self._theme_pending
         save_user_settings(cfg)

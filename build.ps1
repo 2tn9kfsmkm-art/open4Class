@@ -24,6 +24,9 @@ while ($parts.Count -lt 4) { $parts += '0' }
 $fileVersion = ($parts[0..3] -join '.')
 Write-Host "[build] file-version: $fileVersion"
 
+# 程序靠同目录的 version.txt 知道自己是几版（自动更新用）；随包一起分发
+Set-Content -Path (Join-Path $PSScriptRoot 'version.txt') -Value $Version -Encoding ascii -NoNewline
+
 $pyMinor = (& python -c "import sys; print(sys.version_info.minor)").Trim()
 Write-Host "[build] python 3.$pyMinor"
 if ($pyMinor -ge 13 -and $Compiler -eq "mingw") {
@@ -53,6 +56,7 @@ $nuitkaArgs = @(
     "--include-data-dir=resources=resources",
     # SQL 迁移是运行时读取的外部文件，必须打进包
     "--include-data-dir=data\migrations=data\migrations",
+    "--include-data-files=version.txt=version.txt",
     "--include-data-files=$transDir\qtbase_zh_CN.qm=translations/qtbase_zh_CN.qm",
     "--include-data-files=$transDir\qt_zh_CN.qm=translations/qt_zh_CN.qm",
     "--output-dir=build",
