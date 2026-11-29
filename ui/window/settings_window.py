@@ -28,13 +28,21 @@ from config import (
     load_user_settings, save_user_settings,
 )
 from ondutySpawn import (
+    TIME_FORMAT,
     build_onduty_df, build_onduty_df_from_groups,
     read_names, read_groups, compute_stats,
+    next_workday, planned_dates, week_chunks, weekday_label,
     write_sample_name_csv, write_sample_group_csv, open_file_external,
 )
 from services.imports import read_table, write_template
 from ui.component.touch import enable_touch_scroll
 from tools.SettingsWidgetBase import SettingsWidgetBase
+
+
+def _current_version() -> str:
+    """当前程序版本（打包版读同目录的 version.txt，源码运行显示 0.0.0-dev）。"""
+    from services import updater
+    return updater.current_version()
 
 
 # ============================================================
@@ -52,9 +60,14 @@ class OndutySpawnWidget(SettingsWidgetBase):
         layout = QVBoxLayout(self)
         self.layout_form = QFormLayout()
 
-        self.start_date_de = QDateEdit(QDate.currentDate())
+        # 起始日期可以是任意工作日；周末自动顺延到下一个周一
+        default_start = next_workday(datetime.now().date())
+        self.start_date_de = QDateEdit(
+            QDate(default_start.year, default_start.month, default_start.day))
         self.start_date_de.setCalendarPopup(True)
         self.start_date_de.setDisplayFormat('yyyy-MM-dd')
+        self.start_date_de.setToolTip(
+            '可以是周一到周五的任意一天；选到周末会自动从下个周一开始')
         self.layout_form.addRow('起始日期：', self.start_date_de)
 
         self.weeks_sb = QSpinBox()
@@ -117,6 +130,12 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.skip_weekend_cb.setChecked(True)
         self.layout_form.addRow('', self.skip_weekend_cb)
 
+        # 实时说明：从哪天开始、到哪天结束（选到周末时说明会顺延）
+        self.start_hint = QLabel('')
+        self.start_hint.setWordWrap(True)
+        self.start_hint.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.layout_form.addRow('', self.start_hint)
+
         self.overwrite_cb = QCheckBox('覆盖现有值日表')
         self.layout_form.addRow('', self.overwrite_cb)
 
@@ -126,7 +145,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self._build_adv_panel(layout)
 
         # 预览
-        layout.addWidget(QLabel('预览（前 5 天 + 统计）：'))
+        layout.addWidget(QLabel('预览（前两周 + 统计）：'))
         self.preview_tb = QTextBrowser()
         self.preview_tb.setMinimumHeight(160)
         layout.addWidget(self.preview_tb)
@@ -163,7 +182,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.open_csv_btn.clicked.connect(self._open_onduty_csv)
         self.reset_btn.clicked.connect(self.reset)
         self.save_btn.clicked.connect(self.save)
+        self.start_date_de.dateChanged.connect(self._update_start_hint)
+        self.weeks_sb.valueChanged.connect(self._update_start_hint)
+        self.skip_weekend_cb.toggled.connect(self._update_start_hint)
 
+        self._update_start_hint()
         self._on_mode_changed()
 
     def _build_adv_panel(self, parent_layout):
@@ -344,6 +367,34 @@ class OndutySpawnWidget(SettingsWidgetBase):
             parts.append('）')
             return df, ''.join(parts)
 
+    # ---------- 起始日期提示 ----------
+    def _update_start_hint(self):
+        """实时告诉用户：从哪天开始、到哪天结束；选到周末时说明会顺延。"""
+        start = self.start_date_de.date().toPython()
+        weeks = self.weeks_sb.value()
+        skip = self.skip_weekend_cb.isChecked()
+
+        real = next_workday(start) if skip else start
+        dates = planned_dates(real, weeks, skip)
+        if not dates:
+            self.start_hint.setText('')
+            return
+
+        first, last = dates[0], dates[-1]
+        if skip and real != start:
+            head = (f'{start:%Y-%m-%d} 是{weekday_label(start)}，周末不排，'
+                    f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起')
+        else:
+            head = f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起'
+
+        if skip:
+            body = f'连续 {len(dates)} 个工作日（{weeks} 周）'
+        else:
+            body = f'连续 {len(dates)} 天（{weeks} 周，含周末）'
+
+        self.start_hint.setText(
+            f'{head}{body}，到 {last:%Y-%m-%d}（{weekday_label(last)}）')
+
     # ---------- 预览 / 生成 ----------
     def refresh_preview(self):
         try:
@@ -352,8 +403,29 @@ class OndutySpawnWidget(SettingsWidgetBase):
             self.preview_tb.setPlainText(f'预览失败：{e!r}')
             return
 
-        n_show = min(5, df.shape[1])
-        preview = df.iloc[:, :n_show].to_string()
+        # 按自然周分组显示：周三开始时不会被看成「排错了」
+        days = []
+        for col in df.columns:
+            try:
+                days.append(datetime.strptime(str(col), TIME_FORMAT).date())
+            except ValueError:
+                continue
+
+        blocks = []
+        shown = 0
+        for index, (_monday, chunk) in enumerate(week_chunks(days), 1):
+            if index > 2:
+                break
+            cols = [d.strftime(TIME_FORMAT) for d in chunk]
+            sub = df[cols].copy()
+            sub.columns = [weekday_label(d) for d in chunk]
+            span = f'{chunk[0]:%m-%d} ~ {chunk[-1]:%m-%d}'
+            blocks.append(
+                f'第 {index} 周（{span}，{len(chunk)} 天）\n{sub.to_string()}')
+            shown += len(chunk)
+
+        preview = '\n\n'.join(blocks) if blocks else '（没有可预览的日期）'
+        more = '' if shown >= len(days) else '（只列前两周）'
 
         counter, n_days = compute_stats(df)
         stat_section = ''
@@ -378,7 +450,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
 
         self.preview_tb.setPlainText(
             f'{summary}\n'
-            f'共 {n_days} 天 × {df.shape[0]} 人/天\n\n'
+            f'共 {n_days} 天 × {df.shape[0]} 人/天{more}\n\n'
             f'{preview}{stat_section}'
         )
 
@@ -404,9 +476,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
             QMessageBox.warning(self, '写入失败', f'{e!r}')
             return
 
+        days = [str(c) for c in df.columns]
+        span = f'{days[0]} ~ {days[-1]}' if days else '—'
         QMessageBox.information(
             self, '完成',
-            f'{summary}\n已生成 {df.shape[1]} 天值日表')
+            f'{summary}\n已生成 {df.shape[1]} 天值日表\n{span}')
         self.changed.emit()
         notify_saved(self)
 

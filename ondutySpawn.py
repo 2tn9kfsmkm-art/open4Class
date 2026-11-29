@@ -19,7 +19,11 @@ from core.onduty import (  # noqa: F401  （转出给旧调用方）
     build_onduty_df,
     build_onduty_df_from_groups,
     compute_stats,
+    next_workday,
+    planned_dates,
     split_groups,
+    week_chunks,
+    weekday_label,
 )
 
 SAMPLE_NAMES = ['张三', '李四', '王五', '赵六', '钱七', '孙八', '周九', '吴十']
