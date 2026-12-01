@@ -21,6 +21,7 @@ from ui.component.dropable_table import (
 from ui.window.add_app_dialog import AddApp, LoadApp
 import bootstrap
 from ui.component.dialogs import wn_random
+from ui.component.nonmodal import SingleDialogMixin
 from ui.window.message_editor import wn_Message
 from ui.window.setup_wizard import SetupWizard
 from ui.window.table_editor import TableEditor
@@ -68,7 +69,7 @@ def _save_onduty_from_editor(df):
         print(f'[onduty] 同步到存储失败: {e!r}')
 
 
-class Main(wn_Main, QMainWindow):
+class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         ensure_data_json()
@@ -594,48 +595,55 @@ class Main(wn_Main, QMainWindow):
 
 
     def openWn_random(self):
+        # 非模态下连点会开出多个「随机点人」窗口。
+        # 但再点一次的本意是「再抽一个人」，所以复用已有窗口并重新抽，
+        # 而不是简单地把旧窗口抬到前面（那样点了没反应，像卡住）。
+        if self.reuse_dialog('wn_random'):
+            self.wn_random.retry()
+            return
         names = self.data['stu_model']._df['name'].tolist()
-        self.wn_random = wn_random(data=names)
-        self.wn_random.setModal(False)      # 非模态：开着也能操作主界面
-        self.wn_random.finished.connect(
-            lambda _=0, d=self.wn_random: d.deleteLater())
-        self.wn_random.show()
-        self.wn_random.raise_()
+        dlg = self.track_dialog('wn_random', wn_random(data=names))
+        dlg.show()
+        dlg.raise_()
 
     def openWn_classlist(self, lesson: QModelIndex|None = None):
-        if lesson is not None:
-            data = lesson.data()
-            self.onduty_tv.clearSelection()
-            selected_index = list(zip(*where(
-                self.data['model_classlist_today']._df == data)))
+        # 同一个编辑窗口同时只能存在一个：两个编辑器共用一个 model，
+        # 后关的那个会把先改的内容覆盖掉
+        if self.reuse_dialog('wn_classlist'):
+            return
+        if lesson is None:
+            return
+        data = lesson.data()
+        self.onduty_tv.clearSelection()
+        selected_index = list(zip(*where(
+            self.data['model_classlist_today']._df == data)))
 
-            # 按实际行数决定窗口大小（+1 为表头行）
-            n_rows = self.data['model_classlist_today']._df.shape[0]
-            show_size = f'{max(n_rows + 1, 2)}x5'
+        # 按实际行数决定窗口大小（+1 为表头行）
+        n_rows = self.data['model_classlist_today']._df.shape[0]
+        show_size = f'{max(n_rows + 1, 2)}x5'
 
-            if len(selected_index):
-                self.wn_classlist = TableEditor(
-                    self.data['model_classlist_today'],
-                    selected_index=selected_index,
-                    filter=self.data['classes'], title='调整课表',
-                    savepath='',
-                    on_save=_save_today_classlist,
-                    show_size=show_size, default_simple=True,
-                    row_ops=True)                       # ← 允许加/删行
-            else:
-                self.wn_classlist = TableEditor(
-                    self.data['model_classlist_today'],
-                    filter=self.data['classes'], title='调整课表',
-                    savepath='',
-                    on_save=_save_today_classlist,
-                    default_simple=True, show_size=show_size,
-                    row_ops=True)                       # ← 允许加/删行
-        self.wn_classlist.finished.connect(
-            lambda _=0, d=self.wn_classlist: d.deleteLater())
-        self.wn_classlist.setModal(False)
-        self.wn_classlist.finished.connect(self._after_classlist_edit)
-        self.wn_classlist.show()
-        self.wn_classlist.raise_()
+        if len(selected_index):
+            dlg = TableEditor(
+                self.data['model_classlist_today'],
+                selected_index=selected_index,
+                filter=self.data['classes'], title='调整课表',
+                savepath='',
+                on_save=_save_today_classlist,
+                show_size=show_size, default_simple=True,
+                row_ops=True)                       # ← 允许加/删行
+        else:
+            dlg = TableEditor(
+                self.data['model_classlist_today'],
+                filter=self.data['classes'], title='调整课表',
+                savepath='',
+                on_save=_save_today_classlist,
+                default_simple=True, show_size=show_size,
+                row_ops=True)                       # ← 允许加/删行
+
+        self.track_dialog('wn_classlist', dlg)
+        dlg.finished.connect(self._after_classlist_edit)
+        dlg.show()
+        dlg.raise_()
 
     def _after_classlist_edit(self, _result=0):
         self.data.classlist_chain.play(self)
@@ -645,13 +653,15 @@ class Main(wn_Main, QMainWindow):
     def openWn_Onduty(self, stu: QModelIndex|None = None):
         if stu is None:
             return
+        if self.reuse_dialog('wn_Onduty'):
+            return
         data = stu.data()
         self.onduty_tv.clearSelection()
 
         content_delegate = lambda names: OndutyContentDelegate(names, get_onduty_jobs())
 
         if data == '暂无值日信息':
-            self.wn_Onduty = TableEditor(
+            dlg = TableEditor(
                 self.data['onduty_model'],
                 filter=self.data['stu_model']['name'], title='调整值日',
                 savepath='',
@@ -675,7 +685,7 @@ class Main(wn_Main, QMainWindow):
             else:
                 selected_index = None
 
-            self.wn_Onduty = TableEditor(
+            dlg = TableEditor(
                 self.data['onduty_model'],
                 selected_index=selected_index,
                 filter=self.data['stu_model']['name'], title='调整值日',
@@ -686,12 +696,10 @@ class Main(wn_Main, QMainWindow):
                 col_min_width=220,
                 on_save=_save_onduty_from_editor)
 
-        self.wn_Onduty.finished.connect(
-            lambda _=0, d=self.wn_Onduty: d.deleteLater())
-        self.wn_Onduty.setModal(False)
-        self.wn_Onduty.finished.connect(self._after_onduty_edit)
-        self.wn_Onduty.show()
-        self.wn_Onduty.raise_()
+        self.track_dialog('wn_Onduty', dlg)
+        dlg.finished.connect(self._after_onduty_edit)
+        dlg.show()
+        dlg.raise_()
 
     def _after_onduty_edit(self, _result=0):
         self.data.onduty_chain.load()
