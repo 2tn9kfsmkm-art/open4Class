@@ -38,3 +38,14 @@ messages/images/
 
 # macOS 资源文件
 ._*
+
+# 打包产物
+build/
+installer/
+*.exe
+# 打包脚本生成的版本号文件（内容来自 git tag）
+version.txt
+nuitka-crash-report.xml
+.git-msg.txt
+# Nuitka 本地缓存
+.nuitka-cache/

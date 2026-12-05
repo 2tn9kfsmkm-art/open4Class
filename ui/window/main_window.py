@@ -5,6 +5,7 @@ from datetime import datetime
 from functools import partial
 
 from PySide6.QtWidgets import (
+    QSizePolicy,
     QApplication, QMainWindow, QWidget, QMessageBox, QDialog, QMenu, QLabel,
     QHeaderView, QPushButton,
 )
@@ -37,7 +38,7 @@ from services.loading import loadPool, wait_all
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, get_onduty_jobs
+from config import load_user_settings, save_user_settings, get_onduty_jobs, school_logo_path
 from data.store import shared_store
 
 
@@ -94,9 +95,9 @@ class Main(wn_Main, QMainWindow):
         setQss(QSS_DIR + 'applink.qss', self.applink_tv)
         setQss(QSS_DIR + 'sidebar.qss', self.sidebar_wg)
 
-        # Logo
-        logo = QPixmap(RESOURCE_DIR + 'logo.png')
-        self.icon_l.setPixmap(logo)
+        # Logo：记住原图，显示时按侧栏宽度等比拉伸
+        self._logo_source = QPixmap(school_logo_path())
+        self._fit_logo()
 
         # 侧栏最小宽度跟着字体走：300% 缩放下 24pt 的日期需要更宽的栏
         _fm = self.time_l.fontMetrics()
@@ -163,6 +164,64 @@ class Main(wn_Main, QMainWindow):
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
+
+        # 启动后静默查一次更新（每天最多一次；失败不打扰）
+        self._update_checker = None
+        QTimer.singleShot(5000, self._start_auto_update_check)
+
+    # ---------- 自动更新 ----------
+    def _start_auto_update_check(self):
+        """开机自动检查更新：仅安装版、每天最多一次、失败静默。"""
+        try:
+            from services import updater
+            if not updater.is_installed_build():
+                return
+            cfg = load_user_settings()
+            if not cfg.get('auto_check_update', True):
+                return
+            if not updater.should_check(cfg.get('last_update_check', '')):
+                return
+
+            from ui.window.update_dialog import UpdateChecker
+            checker = UpdateChecker(self)
+            checker.found.connect(self._on_update_found)
+            checker.failed.connect(
+                lambda _msg: QTimer.singleShot(
+                    0, lambda: setattr(self, '_update_checker', None)))
+            self._update_checker = checker
+            checker.start()
+        except Exception as e:                  # noqa: BLE001
+            print(f'[update] 自动检查失败: {e!r}')
+            self._update_checker = None
+
+    def _on_update_found(self, release, current):
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateDialog
+
+        self._update_checker = None
+        self._remember_update_check()
+        if release.get('prerelease'):
+            return
+        version = release.get('version')
+        if not is_newer(version, current):
+            return
+        if load_user_settings().get('skipped_version') == version:
+            return                            # 这个版本用户已经点过「稍后」
+
+        dialog = UpdateDialog(release, current, self, can_auto_install=True)
+        if dialog.exec() != dialog.Accepted:
+            self._remember_update_check(skipped_version=version)
+
+    def _remember_update_check(self, **fields):
+        try:
+            from services import updater
+            cfg = load_user_settings()
+            cfg['last_update_check'] = updater.now_stamp()
+            cfg.update(fields)
+            save_user_settings(cfg)
+        except Exception:                       # noqa: BLE001
+            pass
 
     def reload_data(self):
         """重新跑一遍数据加载（重跑向导后调用）。"""
@@ -490,9 +549,17 @@ class Main(wn_Main, QMainWindow):
         dlg.setModal(False)                 # 明确非模态
         dlg.changed.connect(self._on_settings_changed)
         self._settings_dlg = dlg            # 持有引用，避免被回收
+        dlg.finished.connect(self._drop_settings_dlg)
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
+
+    def _drop_settings_dlg(self, _result=0):
+        """设置窗口关闭后真正销毁，否则每开一次就多留一份（8 个 Tab）。"""
+        dlg = getattr(self, '_settings_dlg', None)
+        self._settings_dlg = None
+        if dlg is not None:
+            dlg.deleteLater()
 
     def _on_settings_changed(self, keys: set):
         for k in keys:
@@ -530,6 +597,8 @@ class Main(wn_Main, QMainWindow):
         names = self.data['stu_model']._df['name'].tolist()
         self.wn_random = wn_random(data=names)
         self.wn_random.setModal(False)      # 非模态：开着也能操作主界面
+        self.wn_random.finished.connect(
+            lambda _=0, d=self.wn_random: d.deleteLater())
         self.wn_random.show()
         self.wn_random.raise_()
 
@@ -561,10 +630,12 @@ class Main(wn_Main, QMainWindow):
                     on_save=_save_today_classlist,
                     default_simple=True, show_size=show_size,
                     row_ops=True)                       # ← 允许加/删行
-            self.wn_classlist.setModal(False)
-            self.wn_classlist.finished.connect(self._after_classlist_edit)
-            self.wn_classlist.show()
-            self.wn_classlist.raise_()
+        self.wn_classlist.finished.connect(
+            lambda _=0, d=self.wn_classlist: d.deleteLater())
+        self.wn_classlist.setModal(False)
+        self.wn_classlist.finished.connect(self._after_classlist_edit)
+        self.wn_classlist.show()
+        self.wn_classlist.raise_()
 
     def _after_classlist_edit(self, _result=0):
         self.data.classlist_chain.play(self)
@@ -615,6 +686,8 @@ class Main(wn_Main, QMainWindow):
                 col_min_width=220,
                 on_save=_save_onduty_from_editor)
 
+        self.wn_Onduty.finished.connect(
+            lambda _=0, d=self.wn_Onduty: d.deleteLater())
         self.wn_Onduty.setModal(False)
         self.wn_Onduty.finished.connect(self._after_onduty_edit)
         self.wn_Onduty.show()
@@ -633,6 +706,55 @@ class Main(wn_Main, QMainWindow):
             self.data.load(self.data.app_chain)
             wait_all(self.data)
 
+    def apply_theme(self):
+        """主题色改变后重新渲染样式（全局 QSS + 各控件的局部 QSS）。"""
+        from ui.tokens import set_primary
+        cfg = load_user_settings()
+        set_primary(cfg.get('theme_color', '#9B0D14'))
+
+        setQss(QSS_DIR + 'mainpage.qss', QApplication.instance())
+        setQss(QSS_DIR + 'title.qss', self.title_l)
+        setQss(QSS_DIR + 'tableview.qss', self.onduty_tv)
+        setQss(QSS_DIR + 'tableview.qss', self.classlist_tv,
+               extra='QTableView::item { padding: 6px 5px; }')
+        setQss(QSS_DIR + 'applink.qss', self.applink_tv)
+        setQss(QSS_DIR + 'sidebar.qss', self.sidebar_wg)
+        self.update()
+
+    def refresh_logo(self):
+        """设置里换过学校图标后，刷新侧栏底部那张图。"""
+        self._logo_source = QPixmap(school_logo_path())
+        self._fit_logo()
+
+    def _fit_logo(self):
+        """让学校图标铺满侧栏宽度（只调高度，绝不动宽度约束）。
+
+        icon_l 是 RatioPixmapQLabel，会把 pixmap 缩放成标签自身尺寸；
+        而标签宽度由布局决定 = 侧栏宽度。这里只把高度按原图比例设好，
+        宽度交给布局，避免反过来把侧栏挤窄。
+        """
+        if self._logo_source.isNull():
+            return
+        layout = self.sidebar_wg.layout()
+        margins = layout.contentsMargins() if layout is not None else None
+        pad = (margins.left() + margins.right()) if margins is not None else 16
+        width = max(self.sidebar_wg.minimumWidth(), self.sidebar_wg.width()) - pad
+        width = max(80, width)
+        height = int(width * self._logo_source.height() / max(1, self._logo_source.width()))
+        height = max(40, min(height, 200))
+
+        self.icon_l.setMinimumWidth(0)
+        self.icon_l.setMaximumWidth(16777215)          # QWIDGETSIZE_MAX，等于不限制
+        self.icon_l.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.icon_l.setFixedHeight(height)
+        self.icon_l.setPixmap(self._logo_source)
+        self.icon_l.updatePixmap()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_logo()
+
     def refresh_apps(self):
         """设置里改完应用链接后，刷新主界面的图标网格。"""
         try:
@@ -642,8 +764,9 @@ class Main(wn_Main, QMainWindow):
             print(f'[apps] 刷新失败: {e!r}')
 
     def openWn_Message(self):
-        self.wn_Message = wn_Message(self)
-        self.wn_Message.exec()
+        dlg = wn_Message(self)
+        dlg.finished.connect(lambda _=0, d=dlg: d.deleteLater())
+        dlg.exec()
         self.data.load(self.data.message_chain)
         wait_all(self.data)
 

@@ -12,6 +12,7 @@ import sys
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import bootstrap
@@ -50,6 +51,33 @@ def _acquire_mutex():
         return True                             # 拿不到就不阻止启动
 
 
+def _install_qt_chinese(app):
+    """让 Qt 自带的对话框（取色器、消息框按钮等）显示中文。"""
+    try:
+        import os
+        from PySide6.QtCore import QLibraryInfo, QTranslator
+
+        candidates = [
+            QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)]
+        # 打包后翻译文件被放在 exe 旁的 translations/ 里
+        try:
+            from config import RESOURCE_BASE
+            candidates.append(os.path.join(RESOURCE_BASE, 'translations'))
+        except Exception:                          # noqa: BLE001
+            pass
+        candidates.append(os.path.join(os.path.dirname(sys.executable), 'translations'))
+
+        for folder in candidates:
+            translator = QTranslator(app)
+            if translator.load('qtbase_zh_CN', folder):
+                app.installTranslator(translator)
+                app._qt_zh_translator = translator     # 防止被 GC
+                return True
+    except Exception:                              # noqa: BLE001
+        pass
+    return False
+
+
 def main():
 
     # Qt6 默认开启高 DPI 缩放（Qt5 默认关闭）。本机 175% 缩放下，
@@ -60,6 +88,7 @@ def main():
     os.environ.setdefault('QT_SCALE_FACTOR', '1')
 
     app = QApplication(sys.argv)
+    _install_qt_chinese(app)
     app.setWindowIcon(QIcon(RESOURCE_DIR + 'icon.png'))
 
     # ---- 多开限制 ----
@@ -91,8 +120,29 @@ def main():
     from ui.tokens import set_font_scale
     screen = app.primaryScreen()
     dpi_scale = (screen.logicalDotsPerInch() / 96.0) if screen else 1.0
-    set_font_scale(1.0 - max(0.0, dpi_scale - 2.5) * 0.3)
+    set_font_scale(1.0 - max(0.0, dpi_scale - 2.5) * 0.4)
 
+    # 数据目录写入自检：写不进去时后面的备份/保存都会失败，
+    # 提前记一笔日志，用户反馈问题时一眼能看到
+    try:
+        from config import DATA_BASE
+        from services.diag import log
+        probe = os.path.join(DATA_BASE, 'data', '.write-probe')
+        os.makedirs(os.path.dirname(probe), exist_ok=True)
+        with open(probe, 'w', encoding='utf-8') as f:
+            f.write('ok')
+        os.remove(probe)
+        log('probe', '数据目录可写')
+    except Exception as e:                      # noqa: BLE001
+        try:
+            from services.diag import log
+            log('probe', f'数据目录不可写: {e!r}')
+        except Exception:                       # noqa: BLE001
+            pass
+
+    from config import load_user_settings
+    from ui.tokens import set_primary
+    set_primary(load_user_settings().get('theme_color', '#9B0D14'))
     setQss(QSS_DIR + 'mainpage.qss', app)
 
     # 首次使用：先确认数据是否就绪，再创建主窗口。
@@ -138,10 +188,63 @@ def main():
     mainwindow = Main()
     holder['win'] = mainwindow
     mainwindow.showMaximized()
+
+    # 再补一次：某些高 DPI 组合下首次 showMaximized 会被布局的最小尺寸顶掉，
+    # 等事件循环跑起来后再强制最大化一次，并把实际状态写进日志。
+    def _force_maximize():
+        # 与「从悬浮层恢复」走同一条路径：Qt 的 showMaximized 在启动早期
+        # 偶尔会被 Windows 的初始放置覆盖（状态是最大化但尺寸没铺满），
+        # 这里补一次 Win32 ShowWindow(SW_MAXIMIZE) 才真正生效。
+        mainwindow.showMaximized()
+        try:
+            from ui.component.winutil import force_foreground
+            force_foreground(mainwindow, maximize=True)
+        except Exception as e:                  # noqa: BLE001
+            log('startup', f'force_foreground 失败: {e!r}')
+        screen = mainwindow.screen()
+        avail = screen.availableGeometry()
+        geo = screen.geometry()
+        log('startup',
+            f'maximized={mainwindow.isMaximized()} '
+            f'win={mainwindow.width()}x{mainwindow.height()} '
+            f'frame={mainwindow.frameGeometry().width()}x{mainwindow.frameGeometry().height()} '
+            f'avail={avail.width()}x{avail.height()} screen={geo.width()}x{geo.height()} '
+            f'dpr={screen.devicePixelRatio()} dpi={screen.logicalDotsPerInch():.0f} '
+            f'min={mainwindow.minimumSizeHint().width()}x{mainwindow.minimumSizeHint().height()} '
+            f'screens={len(QGuiApplication.screens())}')
+
+        # 兜底：明明最大化了却明显小于可用区域时，直接贴到可用区域
+        gap_w = avail.width() - mainwindow.frameGeometry().width()
+        gap_h = avail.height() - mainwindow.frameGeometry().height()
+        if gap_w > 4 or gap_h > 4:
+            log('startup', f'尺寸不匹配(w差{gap_w},h差{gap_h})，强制铺满可用区域')
+            mainwindow.setGeometry(avail)
+
+    QTimer.singleShot(0, _force_maximize)
     _check_request()
 
     app.exec()
 
 
+def _run_guarded():
+    """兜底：把未捕获异常写进 debug.log 再抛出。
+
+    打包后没有控制台，崩溃时用户只看到"双击没反应"，
+    有了这条日志才能事后定位。
+    """
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        try:
+            from services.diag import log
+            log('crash', traceback.format_exc())
+        except Exception:                       # noqa: BLE001
+            pass
+        raise
+
+
 if __name__ == '__main__':
-    main()
+    _run_guarded()

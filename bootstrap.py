@@ -220,7 +220,17 @@ def backup_all(root: str | None = None) -> str:
     dirs = _dirs(root)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     dest = os.path.join(dirs['backup'], stamp)
-    os.makedirs(dest, exist_ok=True)
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        # 某些机器上 %APPDATA%\ClassManager\backup 被策略/同步盘锁住，退化到本地目录
+        from services.diag import log
+        log('backup', f'主备份目录不可用 {dest}: {e!r}，改用 LOCALAPPDATA')
+        fallback = os.path.join(
+            os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'),
+            'ClassManager', 'backup', stamp)
+        os.makedirs(fallback, exist_ok=True)
+        dest = fallback
 
     if not os.path.isdir(dirs['base']):
         return dest
@@ -230,25 +240,36 @@ def backup_all(root: str | None = None) -> str:
             continue
         src = os.path.join(dirs['base'], name)
         dst = os.path.join(dest, name)
-        if os.path.isdir(src):
-            shutil.copytree(src, dst, dirs_exist_ok=True)
-        else:
-            shutil.copy2(src, dst)
+        try:
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+        except OSError as e:
+            from services.diag import log
+            log('backup', f'复制失败 {name}: {e!r}')
+            raise
     return dest
 
 
 def _clear_dir(path: str, keep_dir: bool = True) -> None:
     if not os.path.isdir(path):
         return
+    failures = []
     for name in os.listdir(path):
         target = os.path.join(path, name)
         if os.path.isdir(target):
             shutil.rmtree(target, ignore_errors=True)
+            if os.path.exists(target):
+                failures.append(name)
         else:
             try:
                 os.remove(target)
             except OSError:
-                pass
+                failures.append(name)
+    if failures:
+        raise RuntimeError(
+            '以下文件删不掉（可能仍被占用）：' + '、'.join(failures))
     if not keep_dir:
         shutil.rmtree(path, ignore_errors=True)
 
@@ -290,6 +311,12 @@ def reset_all(root: str | None = None, keep_messages: bool = False,
         备份目录路径（调用方应在提示里告诉用户）。
     """
     dirs = _dirs(root)
+    # 先断开数据库连接，否则 Windows 上删不掉 classmanager.db
+    try:
+        from data.store import reset_shared_store
+        reset_shared_store()
+    except Exception:                           # noqa: BLE001
+        pass
     backup = backup_all(root)
 
     apps = _collect_apps(dirs) if keep_apps else None

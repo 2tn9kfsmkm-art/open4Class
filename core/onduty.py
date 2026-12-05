@@ -12,6 +12,61 @@ import pandas as pd
 TIME_FORMAT = '%Y-%m-%d'
 DEFAULT_JOBS = ['扫', '扫', '擦', '排', '理']
 
+WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+
+def weekday_label(d) -> str:
+    """返回「周一」…「周日」。"""
+    return WEEKDAY_LABELS[d.weekday()]
+
+
+def next_workday(d):
+    """把周末日期顺延到下一个工作日；工作日原样返回。
+
+    起始日期可以是一周里的任意一天，只有周末会被跳过 —— 界面用它做默认值和提示。
+    """
+    t = d
+    while t.weekday() >= 5:
+        t = t + timedelta(days=1)
+    return t
+
+
+def planned_dates(start, weeks, skip_weekend=True):
+    """生成时实际会排到的日期列表（与 ``build_onduty_df`` 内部完全一致）。
+
+    Args:
+        start: 起始日期（date / datetime），任意星期几都可以。
+        weeks: 周数。
+        skip_weekend: 为真时只取周一至周五。
+    """
+    return _weekday_dates(start, weeks, skip_weekend)
+
+
+def week_chunks(dates):
+    """按自然周（周一为一周之始）把连续日期切成块。
+
+    Args:
+        dates: 日期序列（date / datetime），按时间升序。
+    Returns:
+        ``[(该周的周一, [日期...]), ...]``。起始日不是周一时，第一块是不足一周的
+        部分周 —— 值日预览靠它把「周三开始」显示成「第 1 周：周三~周五」。
+    """
+    chunks = []
+    current_monday = None
+    current = []
+    for day in dates:
+        monday = day - timedelta(days=day.weekday())
+        if current_monday is None or monday != current_monday:
+            if current:
+                chunks.append((current_monday, current))
+            current_monday = monday
+            current = [day]
+        else:
+            current.append(day)
+    if current:
+        chunks.append((current_monday, current))
+    return chunks
+
 
 def _weekday_dates(start, weeks, skip_weekend):
     """返回需要排值的日期列表。

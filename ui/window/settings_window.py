@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (
     QDateEdit, QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QFrame,
     QAbstractItemView, QHeaderView, QComboBox, QSizePolicy, QTextEdit,
-    QInputDialog,
+    QInputDialog, QColorDialog,
 )
 from PySide6.QtCore import Qt, QDate, Signal, QTimer
+from PySide6.QtGui import QPixmap, QIcon, QColor
 from pandas import DataFrame, read_csv
 import pandas as pd
 
@@ -27,13 +28,21 @@ from config import (
     load_user_settings, save_user_settings,
 )
 from ondutySpawn import (
+    TIME_FORMAT,
     build_onduty_df, build_onduty_df_from_groups,
     read_names, read_groups, compute_stats,
+    next_workday, planned_dates, week_chunks, weekday_label,
     write_sample_name_csv, write_sample_group_csv, open_file_external,
 )
 from services.imports import read_table, write_template
 from ui.component.touch import enable_touch_scroll
 from tools.SettingsWidgetBase import SettingsWidgetBase
+
+
+def _current_version() -> str:
+    """当前程序版本（打包版读同目录的 version.txt，源码运行显示 0.0.0-dev）。"""
+    from services import updater
+    return updater.current_version()
 
 
 # ============================================================
@@ -51,9 +60,14 @@ class OndutySpawnWidget(SettingsWidgetBase):
         layout = QVBoxLayout(self)
         self.layout_form = QFormLayout()
 
-        self.start_date_de = QDateEdit(QDate.currentDate())
+        # 起始日期可以是任意工作日；周末自动顺延到下一个周一
+        default_start = next_workday(datetime.now().date())
+        self.start_date_de = QDateEdit(
+            QDate(default_start.year, default_start.month, default_start.day))
         self.start_date_de.setCalendarPopup(True)
         self.start_date_de.setDisplayFormat('yyyy-MM-dd')
+        self.start_date_de.setToolTip(
+            '可以是周一到周五的任意一天；选到周末会自动从下个周一开始')
         self.layout_form.addRow('起始日期：', self.start_date_de)
 
         self.weeks_sb = QSpinBox()
@@ -116,6 +130,12 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.skip_weekend_cb.setChecked(True)
         self.layout_form.addRow('', self.skip_weekend_cb)
 
+        # 实时说明：从哪天开始、到哪天结束（选到周末时说明会顺延）
+        self.start_hint = QLabel('')
+        self.start_hint.setWordWrap(True)
+        self.start_hint.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.layout_form.addRow('', self.start_hint)
+
         self.overwrite_cb = QCheckBox('覆盖现有值日表')
         self.layout_form.addRow('', self.overwrite_cb)
 
@@ -125,7 +145,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self._build_adv_panel(layout)
 
         # 预览
-        layout.addWidget(QLabel('预览（前 5 天 + 统计）：'))
+        layout.addWidget(QLabel('预览（前两周 + 统计）：'))
         self.preview_tb = QTextBrowser()
         self.preview_tb.setMinimumHeight(160)
         layout.addWidget(self.preview_tb)
@@ -162,7 +182,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.open_csv_btn.clicked.connect(self._open_onduty_csv)
         self.reset_btn.clicked.connect(self.reset)
         self.save_btn.clicked.connect(self.save)
+        self.start_date_de.dateChanged.connect(self._update_start_hint)
+        self.weeks_sb.valueChanged.connect(self._update_start_hint)
+        self.skip_weekend_cb.toggled.connect(self._update_start_hint)
 
+        self._update_start_hint()
         self._on_mode_changed()
 
     def _build_adv_panel(self, parent_layout):
@@ -343,6 +367,34 @@ class OndutySpawnWidget(SettingsWidgetBase):
             parts.append('）')
             return df, ''.join(parts)
 
+    # ---------- 起始日期提示 ----------
+    def _update_start_hint(self):
+        """实时告诉用户：从哪天开始、到哪天结束；选到周末时说明会顺延。"""
+        start = self.start_date_de.date().toPython()
+        weeks = self.weeks_sb.value()
+        skip = self.skip_weekend_cb.isChecked()
+
+        real = next_workday(start) if skip else start
+        dates = planned_dates(real, weeks, skip)
+        if not dates:
+            self.start_hint.setText('')
+            return
+
+        first, last = dates[0], dates[-1]
+        if skip and real != start:
+            head = (f'{start:%Y-%m-%d} 是{weekday_label(start)}，周末不排，'
+                    f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起')
+        else:
+            head = f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起'
+
+        if skip:
+            body = f'连续 {len(dates)} 个工作日（{weeks} 周）'
+        else:
+            body = f'连续 {len(dates)} 天（{weeks} 周，含周末）'
+
+        self.start_hint.setText(
+            f'{head}{body}，到 {last:%Y-%m-%d}（{weekday_label(last)}）')
+
     # ---------- 预览 / 生成 ----------
     def refresh_preview(self):
         try:
@@ -351,8 +403,29 @@ class OndutySpawnWidget(SettingsWidgetBase):
             self.preview_tb.setPlainText(f'预览失败：{e!r}')
             return
 
-        n_show = min(5, df.shape[1])
-        preview = df.iloc[:, :n_show].to_string()
+        # 按自然周分组显示：周三开始时不会被看成「排错了」
+        days = []
+        for col in df.columns:
+            try:
+                days.append(datetime.strptime(str(col), TIME_FORMAT).date())
+            except ValueError:
+                continue
+
+        blocks = []
+        shown = 0
+        for index, (_monday, chunk) in enumerate(week_chunks(days), 1):
+            if index > 2:
+                break
+            cols = [d.strftime(TIME_FORMAT) for d in chunk]
+            sub = df[cols].copy()
+            sub.columns = [weekday_label(d) for d in chunk]
+            span = f'{chunk[0]:%m-%d} ~ {chunk[-1]:%m-%d}'
+            blocks.append(
+                f'第 {index} 周（{span}，{len(chunk)} 天）\n{sub.to_string()}')
+            shown += len(chunk)
+
+        preview = '\n\n'.join(blocks) if blocks else '（没有可预览的日期）'
+        more = '' if shown >= len(days) else '（只列前两周）'
 
         counter, n_days = compute_stats(df)
         stat_section = ''
@@ -377,7 +450,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
 
         self.preview_tb.setPlainText(
             f'{summary}\n'
-            f'共 {n_days} 天 × {df.shape[0]} 人/天\n\n'
+            f'共 {n_days} 天 × {df.shape[0]} 人/天{more}\n\n'
             f'{preview}{stat_section}'
         )
 
@@ -403,9 +476,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
             QMessageBox.warning(self, '写入失败', f'{e!r}')
             return
 
+        days = [str(c) for c in df.columns]
+        span = f'{days[0]} ~ {days[-1]}' if days else '—'
         QMessageBox.information(
             self, '完成',
-            f'{summary}\n已生成 {df.shape[1]} 天值日表')
+            f'{summary}\n已生成 {df.shape[1]} 天值日表\n{span}')
         self.changed.emit()
         notify_saved(self)
 
@@ -956,6 +1031,39 @@ class GeneralWidget(SettingsWidgetBase):
         layout.addRow('班级全名：', self.full_le)
         layout.addRow('学校名称：', self.school_le)
 
+        # 主题色
+        self._theme_pending = None
+        theme_row = QHBoxLayout()
+        self.theme_btn = QPushButton('选择颜色…')
+        self.theme_btn.clicked.connect(self._choose_theme)
+        self.theme_reset_btn = QPushButton('恢复默认')
+        self.theme_reset_btn.clicked.connect(self._reset_theme)
+        theme_row.addWidget(self.theme_btn)
+        theme_row.addWidget(self.theme_reset_btn)
+        theme_row.addStretch(1)
+        layout.addRow('主题色：', theme_row)
+
+        # 学校图标（显示在侧栏底部）
+        self._logo_pending = None      # 待保存的新图路径
+        self._logo_reset = False        # 是否要恢复默认
+        logo_row = QHBoxLayout()
+        self.logo_preview = QLabel()
+        self.logo_preview.setFixedSize(88, 88)
+        self.logo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_preview.setStyleSheet(
+            'border: 1px solid #E3E5E8; border-radius: 6px;')
+        logo_row.addWidget(self.logo_preview)
+        logo_col = QVBoxLayout()
+        self.logo_btn = QPushButton('选择图片…')
+        self.logo_btn.clicked.connect(self._choose_logo)
+        self.logo_reset_btn = QPushButton('恢复默认')
+        self.logo_reset_btn.clicked.connect(self._reset_logo)
+        logo_col.addWidget(self.logo_btn)
+        logo_col.addWidget(self.logo_reset_btn)
+        logo_row.addLayout(logo_col)
+        logo_row.addStretch(1)
+        layout.addRow('学校图标：', logo_row)
+
         btn_row = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
@@ -966,6 +1074,32 @@ class GeneralWidget(SettingsWidgetBase):
 
         self.reset_btn.clicked.connect(self._load)
         self.save_btn.clicked.connect(self.save)
+
+        # ---------- 更新 ----------
+        update_line = QFrame()
+        update_line.setFrameShape(QFrame.HLine)
+        update_line.setStyleSheet('color: #E0E0E0;')
+        layout.addRow(update_line)
+
+        update_title = QLabel('更新')
+        update_title.setStyleSheet('font-size: 12pt; font-weight: bold;')
+        layout.addRow(update_title)
+
+        self.auto_update_cb = QCheckBox('启动时自动检查更新（每天最多一次）')
+        self.auto_update_cb.setToolTip(
+            '只向 GitHub 查询最新版本号；不上传班级数据，也不在后台自动安装')
+        layout.addRow('', self.auto_update_cb)
+
+        update_row = QHBoxLayout()
+        self.version_l = QLabel(f'当前版本 {_current_version()}')
+        self.version_l.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.update_btn = QPushButton('检查更新…')
+        self.update_btn.clicked.connect(self._on_check_update)
+        self._update_checker = None
+        update_row.addWidget(self.version_l)
+        update_row.addWidget(self.update_btn)
+        update_row.addStretch(1)
+        layout.addRow('', update_row)
 
         # ---------- 危险操作 ----------
         line = QFrame()
@@ -1039,6 +1173,50 @@ class GeneralWidget(SettingsWidgetBase):
             from PySide6.QtWidgets import QApplication
             QApplication.instance().quit()
 
+    # ---------- 检查更新 ----------
+    def _on_check_update(self):
+        """手动检查更新：有新版本就打开更新窗口，否则提示已是最新。"""
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateChecker, UpdateDialog
+
+        if self._update_checker is not None:
+            return
+
+        self.update_btn.setEnabled(False)
+        self.update_btn.setText('正在检查…')
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        checker = UpdateChecker(self)
+
+        def restore():
+            QApplication.restoreOverrideCursor()
+            self.update_btn.setEnabled(True)
+            self.update_btn.setText('检查更新…')
+            # 延后一拍再放掉引用：当前还在它自己的信号里，立刻置空会让对象被回收
+            QTimer.singleShot(0, lambda: setattr(self, '_update_checker', None))
+
+        def on_found(release, current):
+            restore()
+            if release.get('prerelease') or not is_newer(release.get('version'), current):
+                QMessageBox.information(
+                    self, '检查更新', f'已经是最新版本（{current}）。')
+                return
+            dlg = UpdateDialog(release, current, self,
+                               can_auto_install=updater.is_installed_build())
+            dlg.exec()
+
+        def on_failed(message):
+            restore()
+            QMessageBox.warning(
+                self, '检查更新失败',
+                f'{message}\n\n可以稍后再试，或到发布页手动下载安装包。')
+
+        checker.found.connect(on_found)
+        checker.failed.connect(on_failed)
+        self._update_checker = checker
+        checker.start()
+
     # ---------- 导入模板 / 重跑向导 ----------
     def _on_template(self):
         default_path = FILE_DIR + '导入模板.xlsx'
@@ -1104,6 +1282,9 @@ class GeneralWidget(SettingsWidgetBase):
 
     # ---------- 危险操作：三重确认 ----------
     def _on_wipe_all(self):
+        from services.diag import log
+
+        log('wipe', 'clicked')
         cfg = load_user_settings()
         short_name = cfg.get('class_short_name', '')
 
@@ -1144,9 +1325,13 @@ class GeneralWidget(SettingsWidgetBase):
             return
 
         try:
+            log('wipe', 'backup start')
             backup = bootstrap.backup_all()
+            log('wipe', f'backup done {backup}')
             bootstrap.reset_all(keep_messages=False)
+            log('wipe', 'reset done')
         except Exception as e:
+            log('wipe', f'failed: {e!r}')
             QMessageBox.critical(self, '删除失败', f'{e}')
             return
 
@@ -1155,15 +1340,80 @@ class GeneralWidget(SettingsWidgetBase):
             f'数据已清空，备份保存在：\n{backup}\n\n'
             '请手动重新打开程序，届时会进入首次使用设置向导。')
 
+        node = self
+        for _ in range(8):
+            node = node.parent() if node is not None else None
+            if node is None:
+                break
+            if hasattr(node, 'quit_app'):
+                node.quit_app()                 # 真正退出，不被 closeEvent 拦成最小化
+                return
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    def _paint_theme_btn(self, color: str):
+        self.theme_btn.setText(color.upper())
+        self.theme_btn.setStyleSheet(
+            f'QPushButton {{ background-color: {color}; color: white;'
+            f' border: none; border-radius: 4px; padding: 4px 14px; }}')
+
+    def _choose_theme(self):
+        current = QColor(self._theme_pending or load_user_settings().get('theme_color', '#9B0D14'))
+        color = QColorDialog.getColor(current, self, '选择主题色')
+        if not color.isValid():
+            return
+        self._theme_pending = color.name().upper()
+        self._paint_theme_btn(self._theme_pending)
+
+    def _reset_theme(self):
+        self._theme_pending = '#9B0D14'
+        self._paint_theme_btn(self._theme_pending)
+
+    def _choose_logo(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, '选择学校图标', '', '图片 (*.png *.jpg *.jpeg *.bmp)')
+        if not path:
+            return
+        self._logo_pending = path
+        self._logo_reset = False
+        pix = QPixmap(path)
+        if not pix.isNull():
+            self.logo_preview.setPixmap(pix.scaled(
+                84, 84, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+
+    def _reset_logo(self):
+        self._logo_pending = None
+        self._logo_reset = True
+        self.logo_preview.setPixmap(self._scaled_default_logo())
+
+    def _scaled_default_logo(self):
+        from config import RESOURCE_DIR
+        pix = QPixmap(RESOURCE_DIR + 'logo.png')
+        return pix.scaled(84, 84, Qt.AspectRatioMode.KeepAspectRatio,
+                          Qt.TransformationMode.SmoothTransformation)
 
     def _load(self):
         cfg = load_user_settings()
         self.short_le.setText(cfg['class_short_name'])
         self.full_le.setText(cfg['class_full_name'])
         self.school_le.setText(cfg['school_name'])
+        self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
+
+        self._theme_pending = None
+        self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
+
+        from config import school_logo_path
+        self._logo_pending = None
+        self._logo_reset = False
+        pix = QPixmap(school_logo_path())
+        if pix.isNull():
+            pix = self._scaled_default_logo()
+        else:
+            pix = pix.scaled(84, 84, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        self.logo_preview.setPixmap(pix)
 
     def reset(self):
         self._load()
@@ -1174,9 +1424,35 @@ class GeneralWidget(SettingsWidgetBase):
         cfg['class_short_name'] = self.short_le.text().strip()
         cfg['class_full_name'] = self.full_le.text().strip()
         cfg['school_name'] = self.school_le.text().strip()
+        cfg['auto_check_update'] = self.auto_update_cb.isChecked()
+        if self._theme_pending:
+            cfg['theme_color'] = self._theme_pending
         save_user_settings(cfg)
+
+        try:
+            from config import reset_school_logo, save_school_logo
+            if self._logo_pending:
+                save_school_logo(self._logo_pending)
+                self._logo_pending = None
+            elif self._logo_reset:
+                reset_school_logo()
+                self._logo_reset = False
+        except Exception as e:                  # noqa: BLE001
+            QMessageBox.warning(self, '图标保存失败', f'{e}')
+
         self.changed.emit()
         notify_saved(self)
+
+        node = self
+        for _ in range(8):
+            node = node.parent() if node is not None else None
+            if node is None:
+                break
+            if hasattr(node, 'refresh_logo'):
+                if hasattr(node, 'apply_theme'):
+                    node.apply_theme()
+                node.refresh_logo()
+                break
 
 
 
@@ -1476,12 +1752,11 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('设置')
 
-        # 按屏幕尺寸自适应（原来固定 760x640 会溢出）
+        # 屏幕的 85%（4K/希沃一体机上够大；之前上限 1400x950 显得太小）
         screen = QApplication.primaryScreen()
         if screen is not None:
-            avail = screen.availableGeometry()
-            self.resize(min(int(avail.width() * 0.9), 1400),
-                        min(int(avail.height() * 0.88), 950))
+            geo = screen.availableGeometry()
+            self.resize(int(geo.width() * 0.85), int(geo.height() * 0.85))
         else:
             self.resize(880, 720)
 

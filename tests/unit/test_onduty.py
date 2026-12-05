@@ -14,11 +14,17 @@ from ondutySpawn import (
     build_onduty_df,
     build_onduty_df_from_groups,
     compute_stats,
+    next_workday,
+    planned_dates,
     read_groups_from_df,
     split_groups,
+    week_chunks,
+    weekday_label,
 )
 
 MONDAY = datetime(2026, 10, 26)          # 周一
+WEDNESDAY = datetime(2026, 10, 28)       # 周三
+SATURDAY = datetime(2026, 10, 31)        # 周六
 NAMES = ["甲", "乙", "丙", "丁", "戊"]
 JOBS = ["扫", "擦"]
 
@@ -234,3 +240,89 @@ class TestReadGroupsFromDf:
     def test_no_columns_raises(self):
         with pytest.raises(ValueError):
             read_groups_from_df(DataFrame())
+
+
+class TestNonMondayStart:
+    """起始日期可以是任意工作日，不限于周一（只跳过周末）。"""
+
+    def test_starts_on_given_weekday(self):
+        df = build_onduty_df(WEDNESDAY, weeks=1, daily=2, names=NAMES, jobs=JOBS)
+        assert df.columns[0] == "2026-10-28"          # 周三，没有被挪到周一
+        assert [datetime.strptime(c, "%Y-%m-%d").weekday() for c in df.columns] == [
+            2, 3, 4, 0, 1]                            # 周三起连续 5 个工作日
+
+    def test_two_weeks_from_wednesday_span_ten_workdays(self):
+        df = build_onduty_df(WEDNESDAY, weeks=2, daily=2, names=NAMES, jobs=JOBS)
+        assert df.shape[1] == 10
+        assert df.columns[0] == "2026-10-28"
+        assert df.columns[-1] == "2026-11-10"         # 周二
+        # 中间没有周末
+        assert all(datetime.strptime(c, "%Y-%m-%d").weekday() < 5 for c in df.columns)
+
+    def test_weekend_start_rolls_to_monday(self):
+        df = build_onduty_df(SATURDAY, weeks=1, daily=2, names=NAMES, jobs=JOBS)
+        assert df.columns[0] == "2026-11-02"          # 周六 → 下周一
+
+    def test_weekend_kept_when_not_skipping(self):
+        df = build_onduty_df(
+            SATURDAY, weeks=1, daily=2, names=NAMES, jobs=JOBS, skip_weekend=False)
+        assert df.columns[0] == "2026-10-31"          # 不跳过就照原样排
+
+    def test_group_mode_also_accepts_midweek(self):
+        groups = {"第一组": ["甲", "乙"], "第二组": ["丙", "丁"]}
+        df = build_onduty_df_from_groups(
+            WEDNESDAY, weeks=1, groups=groups, jobs=JOBS)
+        assert df.columns[0] == "2026-10-28"
+        assert df.shape[1] == 5
+
+    def test_planned_dates_matches_generated_columns(self):
+        df = build_onduty_df(WEDNESDAY, weeks=3, daily=1, names=NAMES, jobs=JOBS)
+        dates = planned_dates(WEDNESDAY, 3, True)
+        assert [d.strftime("%Y-%m-%d") for d in dates] == list(df.columns)
+
+
+class TestNextWorkday:
+    def test_weekday_is_unchanged(self):
+        assert next_workday(WEDNESDAY) == WEDNESDAY
+
+    def test_saturday_rolls_to_monday(self):
+        assert next_workday(SATURDAY).strftime("%Y-%m-%d") == "2026-11-02"
+
+    def test_sunday_rolls_to_monday(self):
+        sunday = datetime(2026, 11, 1)
+        assert next_workday(sunday).strftime("%Y-%m-%d") == "2026-11-02"
+
+    def test_friday_stays(self):
+        friday = datetime(2026, 10, 30)
+        assert next_workday(friday) == friday
+
+
+class TestWeekChunks:
+    def test_monday_start_gives_full_weeks(self):
+        dates = planned_dates(MONDAY, 2, True)
+        chunks = week_chunks(dates)
+        assert len(chunks) == 2
+        assert [len(c) for _, c in chunks] == [5, 5]
+
+    def test_wednesday_start_gives_partial_first_week(self):
+        dates = planned_dates(WEDNESDAY, 2, True)
+        chunks = week_chunks(dates)
+        assert [len(c) for _, c in chunks] == [3, 5, 2]
+        # 第一块的周一应是 10-26，但只含 28/29/30
+        assert chunks[0][0].strftime("%Y-%m-%d") == "2026-10-26"
+        assert [d.strftime("%m-%d") for d in chunks[0][1]] == ["10-28", "10-29", "10-30"]
+
+    def test_weekend_included_still_groups_by_week(self):
+        dates = planned_dates(SATURDAY, 2, False)
+        chunks = week_chunks(dates)
+        assert [len(c) for _, c in chunks] == [2, 7, 5]
+
+    def test_empty_input(self):
+        assert week_chunks([]) == []
+
+
+class TestWeekdayLabel:
+    def test_labels(self):
+        assert weekday_label(MONDAY) == "周一"
+        assert weekday_label(WEDNESDAY) == "周三"
+        assert weekday_label(SATURDAY) == "周六"

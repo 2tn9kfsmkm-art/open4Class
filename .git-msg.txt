@@ -1,9 +1,0 @@
-﻿feat(交互): 课表编辑、值日编辑、随机选人改为非模态
-
-模态窗口会拦掉同程序其它窗口的输入（悬浮层点击失效、主窗口不能用）。
-- 课表/值日：exec() -> show() + setModal(False)，关闭后用 finished 信号
-  做原本 exec 之后的刷新（_after_classlist_edit / _after_onduty_edit）
-- 随机选人：显式 setModal(False)
-验证：三者 isModal=False，activeModal=None，测试全绿。
-
-（未 push）
