@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>班级管理系统 · v2 界面原型</title>
+<style>
+  /* ============================================================
+     这是「静态原型」，不是最终实现。
+     目的：确认布局分区、信息层级、字号与配色，再动 Qt 代码。
+     尺寸按 16:9 全屏（希沃一体机 3840×2160 @250–300%）推导，
+     这里的 px 是「缩放后的逻辑像素」，实际实现时由 font_scale 换算。
+     ============================================================ */
+  :root {
+    --primary: #9B0D14;
+    --primary-dark: #5C070C;
+    --primary-deep: #7A0A10;
+    --ink: #1F1D1B;
+    --ink-2: #5A554F;
+    --ink-3: #8C857D;
+    --line: #E2DCD5;
+    --paper: #F6F2EE;
+    --card: #FFFFFF;
+    --gold: #C9A227;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body { height: 100%; }
+
+  body {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+                 "Noto Sans SC", sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 整体：7 行高的网格，左中中右四列 */
+  .app {
+    display: grid;
+    grid-template-columns: 12.6% 31% 37% 19.4%;
+    grid-template-rows: 96px 1fr;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* ---------------- 顶部条 ---------------- */
+  .top-left {
+    background: var(--primary);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: 2px;
+  }
+
+  .top-bar {
+    grid-column: 2 / 4;
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 0 28px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .progress-wrap { flex: 1; }
+
+  .progress-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 10px;
+  }
+
+  .progress-title { font-size: 22px; font-weight: 700; }
+  .progress-title span { color: var(--primary); }
+
+  .progress-time {
+    font-size: 20px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+  }
+
+  .progress-track {
+    height: 12px;
+    border-radius: 999px;
+    background: #ECE6E0;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 46%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary), #C22B33);
+  }
+
+  .top-right {
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 0 26px;
+    gap: 6px;
+  }
+
+  .school { font-size: 19px; color: var(--ink-2); }
+  .klass  { font-size: 28px; font-weight: 700; }
+  .date   { font-size: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  /* ---------------- 左：课表 ---------------- */
+  .schedule {
+    background: var(--primary);
+    color: #fff;
+    padding: 22px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .period {
+    border-radius: 12px;
+    padding: 12px 12px;
+    background: rgba(255, 255, 255, .07);
+    border: 1px solid rgba(255, 255, 255, .12);
+  }
+
+  .period.current {
+    background: #fff;
+    color: var(--primary-deep);
+    border-color: #fff;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
+  }
+
+  .period .idx {
+    font-size: 16px;
+    opacity: .72;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .period .name { font-size: 24px; font-weight: 700; margin-top: 2px; }
+  .period .time { font-size: 15px; opacity: .7; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+  /* ---------------- 中左：值日 / 应用 / 点名 ---------------- */
+  .mid-left {
+    display: grid;
+    grid-template-rows: 34% 44% 22%;
+    border-right: 1px solid var(--line);
+  }
+
+  .panel { padding: 22px 24px; display: flex; flex-direction: column; }
+
+  .panel + .panel { border-top: 1px solid var(--line); }
+
+  .panel-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .panel-title { font-size: 22px; font-weight: 700; }
+  .panel-sub   { font-size: 15px; color: var(--ink-3); }
+
+  /* 值日：职务在前，姓名在后 */
+  .duty { display: flex; flex-direction: column; gap: 10px; }
+
+  .duty-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+
+  .job {
+    flex: 0 0 64px;
+    height: 40px;
+    border-radius: 8px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 20px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .names { font-size: 24px; font-weight: 600; letter-spacing: 2px; }
+
+  /* 应用：桌面图标 + 名称 */
+  .apps {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px 6px;
+    align-content: start;
+  }
+
+  .app-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 4px;
+    border-radius: 12px;
+  }
+
+  .app-icon {
+    width: 64px;
+    height: 64px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 26px;
+    font-weight: 700;
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .14);
+  }
+
+  .app-name { font-size: 16px; color: var(--ink-2); }
+
+  /* 随机点人 */
+  .picker {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .picker-name {
+    flex: 1;
+    height: 78px;
+    border-radius: 12px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 40px;
+    font-weight: 800;
+    letter-spacing: 6px;
+    color: var(--primary-deep);
+  }
+
+  .picker-btn {
+    height: 78px;
+    padding: 0 28px;
+    border-radius: 12px;
+    border: none;
+    background: var(--primary);
+    color: #fff;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  /* ---------------- 中右：消息卡片 ---------------- */
+  .messages {
+    background: var(--paper);
+    padding: 22px 26px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .msg-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-auto-rows: min-content;
+    gap: 16px;
+  }
+
+  .msg-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 2px 6px rgba(60, 40, 30, .05);
+    position: relative;
+  }
+
+  .msg-card.pinned::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 14px; bottom: 14px;
+    width: 4px;
+    border-radius: 0 4px 4px 0;
+    background: var(--primary);
+  }
+
+  .msg-title { font-size: 21px; font-weight: 700; line-height: 1.35; }
+
+  .msg-body {
+    font-size: 17px;
+    line-height: 1.6;
+    color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .msg-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    color: var(--ink-3);
+    margin-top: 2px;
+  }
+
+  .msg-card.urgent { border-color: #E8B4B7; background: #FFF7F7; }
+  .msg-card.urgent .msg-title { color: var(--primary-deep); }
+
+  /* ---------------- 右：倒计时 + 校标 ---------------- */
+  .right-col {
+    background: var(--primary);
+    color: #fff;
+    display: grid;
+    grid-template-rows: 1fr auto;
+  }
+
+  .countdowns {
+    padding: 26px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+
+  .cd { text-align: center; }
+
+  .cd-label { font-size: 19px; opacity: .82; }
+
+  .cd-value {
+    font-size: 74px;
+    font-weight: 800;
+    line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 2px;
+  }
+
+  .cd-unit { font-size: 22px; opacity: .82; margin-left: 4px; font-weight: 600; }
+
+  .logo-box {
+    padding: 18px 16px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .logo-mark {
+    width: 56px; height: 56px;
+    border-radius: 50%;
+    background: #fff;
+    color: var(--primary);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 800; line-height: 1.1; text-align: center;
+  }
+
+  .logo-text { font-size: 15px; line-height: 1.4; opacity: .9; }
+
+  /* 右上角悬浮层预告：真正的悬浮条是独立窗口，这里只示意 */
+  .hint {
+    position: fixed; right: 14px; bottom: 10px;
+    font-size: 12px; color: #b9aeb0; background: rgba(0,0,0,.45);
+    padding: 4px 8px; border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ① 左上：课表标题 -->
+  <div class="top-left">课 表</div>
+
+  <!-- ② 中上：进度条（与悬浮窗同一套数据） -->
+  <div class="top-bar">
+    <div class="progress-wrap">
+      <div class="progress-head">
+        <div class="progress-title">第 3 节 · <span>语文</span></div>
+        <div class="progress-time">08:30 – 09:10 · 还剩 22 分钟</div>
+      </div>
+      <div class="progress-track"><div class="progress-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- ③ 右上：学校 / 班级 / 日期 -->
+  <div class="top-right">
+    <div class="school">上海市新中初级中学</div>
+    <div class="klass">初三（2）班</div>
+    <div class="date">2026年12月6日 · 周日</div>
+  </div>
+
+  <!-- ④ 左列：课表 -->
+  <div class="schedule">
+    <div class="period">
+      <div class="idx">第 1 节</div>
+      <div class="name">数学</div>
+      <div class="time">08:00 – 08:40</div>
+    </div>
+    <div class="period">
+      <div class="idx">第 2 节</div>
+      <div class="name">英语</div>
+      <div class="time">08:50 – 09:30</div>
+    </div>
+    <div class="period current">
+      <div class="idx">第 3 节</div>
+      <div class="name">语文</div>
+      <div class="time">08:30 – 09:10</div>
+    </div>
+    <div class="period">
+      <div class="idx">第 4 节</div>
+      <div class="name">物理</div>
+      <div class="time">10:00 – 10:40</div>
+    </div>
+    <div class="period">
+      <div class="idx">第 5 节</div>
+      <div class="name">化学</div>
+      <div class="time">10:50 – 11:30</div>
+    </div>
+    <div class="period">
+      <div class="idx">第 6 节</div>
+      <div class="name">体育</div>
+      <div class="time">13:30 – 14:10</div>
+    </div>
+  </div>
+
+  <!-- ⑤ 中左：值日 / 应用 / 随机点人 -->
+  <div class="mid-left">
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">值日生</div>
+        <div class="panel-sub">第 15 周 · 周日</div>
+      </div>
+      <div class="duty">
+        <div class="duty-row"><div class="job">扫</div><div class="names">袁紫凝　张宜芃</div></div>
+        <div class="duty-row"><div class="job">擦</div><div class="names">周昕玥</div></div>
+        <div class="duty-row"><div class="job">排</div><div class="names">周奕妤</div></div>
+        <div class="duty-row"><div class="job">理</div><div class="names">朱彦哲</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">应用</div>
+        <div class="panel-sub">双击图标启动</div>
+      </div>
+      <div class="apps">
+        <div class="app-item">
+          <div class="app-icon" style="background:#2E7D32">U</div>
+          <div class="app-name">U盘</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#C62828">W</div>
+          <div class="app-name">WPS</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#1565C0">希</div>
+          <div class="app-name">希沃白板</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#455A64">网</div>
+          <div class="app-name">浏览器</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#6A3D9A">计</div>
+          <div class="app-name">计算器</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#A0522D">录</div>
+          <div class="app-name">录屏</div>
+        </div>
+        <div class="app-item">
+          <div class="app-icon" style="background:#1F3A93">+</div>
+          <div class="app-name">添加</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">随机点名</div>
+        <div class="panel-sub">42 人</div>
+      </div>
+      <div class="picker">
+        <div class="picker-name">李昱仪</div>
+        <button class="picker-btn">开始</button>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ⑥ 中右：消息卡片 -->
+  <div class="messages">
+    <div class="panel-head">
+      <div class="panel-title">消息</div>
+      <div class="panel-sub">3 条 · 最新在前</div>
+    </div>
+    <div class="msg-grid">
+
+      <div class="msg-card pinned urgent">
+        <div class="msg-title">明天期中考试，请带齐文具</div>
+        <div class="msg-body">数学、语文两科连考，8:00 准时进考场。带 2B 铅笔、黑色签字笔、直尺和橡皮，手机一律放在书包里。</div>
+        <div class="msg-foot"><span>班主任</span><span>12-06</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">本周值日调整</div>
+        <div class="msg-body">周三下午有教研活动，值日提前到 16:30 开始，扫地和擦黑板的同学注意时间。</div>
+        <div class="msg-foot"><span>劳动委员</span><span>12-05</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">班级图书角新到 20 本书</div>
+        <div class="msg-body">放在教室后墙书架，借阅请登记。看完放回原处，不要带出教室。月底统计借阅最多的同学。</div>
+        <div class="msg-foot"><span>学习委员</span><span>12-04</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">运动会报名</div>
+        <div class="msg-body">项目有 100 米、800 米、跳远、实心球。想参加的同学今天放学前到体育委员处登记。</div>
+        <div class="msg-foot"><span>体育委员</span><span>12-03</span></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ⑦ 右列：倒计时 + 校标 -->
+  <div class="right-col">
+    <div class="countdowns">
+      <div class="cd">
+        <div class="cd-label">距离高考还有</div>
+        <div class="cd-value">204<span class="cd-unit">天</span></div>
+      </div>
+      <div class="cd">
+        <div class="cd-label">距离春考还有</div>
+        <div class="cd-value">48<span class="cd-unit">天</span></div>
+      </div>
+    </div>
+    <div class="logo-box">
+      <div class="logo-mark">新中<br>初中</div>
+      <div class="logo-text">上海市新中<br>初级中学</div>
+    </div>
+  </div>
+
+</div>
+<div class="hint">静态原型 · 仅用于确认布局与字号</div>
+</body>
+</html>
