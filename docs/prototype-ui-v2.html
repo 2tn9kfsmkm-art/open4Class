@@ -289,17 +289,24 @@
     overflow: hidden;
   }
 
-  /* 瀑布流：两列，卡片按内容高度自然排布 */
-  .msg-grid {
-    columns: 2;
-    column-gap: 16px;
+  /* 消息：一行一条，向下滚动；置顶与普通两层 */
+  .msg-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     overflow-y: auto;
-    padding-right: 4px;
+    padding-right: 6px;
+  }
+
+  .msg-group {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--ink-3);
+    letter-spacing: 1px;
+    margin: 6px 0 2px;
   }
 
   .msg-card {
-    break-inside: avoid;
-    margin-bottom: 16px;
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: 14px;
@@ -326,6 +333,10 @@
     font-size: 17px;
     line-height: 1.6;
     color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .msg-foot {
@@ -336,8 +347,7 @@
     margin-top: 2px;
   }
 
-  .msg-card.urgent { border-color: #E8B4B7; background: #FFF7F7; }
-  .msg-card.urgent .msg-title { color: var(--primary-deep); }
+  .msg-card.pinned .msg-title { color: var(--primary-deep); }
 
   /* ---------------- 右：倒计时 + 校标 ---------------- */
   .right-col {
@@ -539,11 +549,23 @@
       <div class="panel-title">消息</div>
       <div class="panel-sub">3 条 · 最新在前</div>
     </div>
-    <div class="msg-grid">
+    <div class="msg-list">
 
-      <div class="msg-card pinned urgent">
+      <div class="msg-group">置顶</div>
+
+      <div class="msg-card pinned">
         <div class="msg-title">明天期中考试，请带齐文具</div>
-        <div class="msg-body">数学、语文两科连考，8:00 准时进考场。带 2B 铅笔、黑色签字笔、直尺和橡皮，手机一律放在书包里。</div>
+        <div class="msg-body">数学、语文两科连考，8:00 准时进考场。带 2B 铅笔、黑色签字笔、直尺和橡皮，
+        手机一律放在书包里，考试期间不得使用。</div>
+        <div class="msg-foot"><span>班主任</span><span>12-06</span></div>
+      </div>
+
+      <div class="msg-group">全部消息</div>
+
+      <div class="msg-card">
+        <div class="msg-title">冬季跑操调整通知（家长已同步）</div>
+        <div class="msg-body">从下周一开始，跑操时间调整为 7:35 集合，地点改到操场东侧。请同学们穿好运动鞋，
+        不要带挂件和钥匙，避免跑步时掉落。身体不适的同学提前向体育委员报备，可以在教室自习，但不能去其他楼层走动。</div>
         <div class="msg-foot"><span>班主任</span><span>12-06</span></div>
       </div>
 
@@ -554,24 +576,15 @@
       </div>
 
       <div class="msg-card">
-        <div class="msg-title">班级图书角新到 20 本书</div>
-        <div class="msg-body">放在教室后墙书架，借阅请登记。看完放回原处，不要带出教室。月底统计借阅最多的同学。</div>
-        <div class="msg-foot"><span>学习委员</span><span>12-04</span></div>
-      </div>
-
-      <div class="msg-card">
-        <div class="msg-title">冬季跑操调整通知（家长已同步）</div>
-        <div class="msg-body">从下周一开始，跑操时间调整为 7:35 集合，地点改到操场东侧。
-        请同学们穿好运动鞋，不要带挂件和钥匙，避免跑步时掉落。
-        身体不适的同学提前向体育委员报备，可以在教室自习，但不能去其他楼层走动。
-        跑操结束后按班级队列回教室，不要拥挤。</div>
-        <div class="msg-foot"><span>班主任</span><span>12-06</span></div>
-      </div>
-
-      <div class="msg-card">
         <div class="msg-title">今天数学作业</div>
         <div class="msg-body">练习册 P42–P44，第 7 题选做。</div>
         <div class="msg-foot"><span>数学课代表</span><span>12-06</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">班级图书角新到 20 本书</div>
+        <div class="msg-body">放在教室后墙书架，借阅请登记。看完放回原处，不要带出教室。月底统计借阅最多的同学。</div>
+        <div class="msg-foot"><span>学习委员</span><span>12-04</span></div>
       </div>
 
       <div class="msg-card">
