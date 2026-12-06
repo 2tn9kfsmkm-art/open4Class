@@ -66,6 +66,16 @@ class TestAddAndCheck:
         card.dismiss_all()
         qtbot.waitUntil(lambda: card.row_count() == 0, timeout=2000)
 
+    def test_finished_item_carries_reminder_payload(self, card, qtbot):
+        """主窗口靠这个信号判断"是不是一次性提醒，要不要从列表删掉"。"""
+        card.add_items([entry('a', '擦黑板')])
+        captured = []
+        card.item_finished.connect(captured.append)
+        card._rows['a'].check.setChecked(True)
+        qtbot.waitUntil(lambda: bool(captured), timeout=2000)
+        assert captured[0]['reminder']['id'] == 'a'
+        assert captured[0]['reminder']['trigger']['kind'] == R.KIND_AFTER
+
 
 class TestAutoMode:
     def test_auto_mode_counts_down_and_disappears(self, card, qtbot):

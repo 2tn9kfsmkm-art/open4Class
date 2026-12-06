@@ -183,6 +183,37 @@ class ReminderEngine(QObject):
             return False
         return (trigger.get('repeat') or {}).get('type') == REPEAT_ONCE
 
+    def remove_reminder(self, reminder_id) -> bool:
+        """从设置里彻底删掉一条提醒（一次性提醒处理完后调用）。
+
+        Returns:
+            True 真删掉了；False 没找到 / 写设置失败。
+        """
+        if not reminder_id or not self._save_settings:
+            return False
+        try:
+            cfg = self._get_settings()
+            reminders = normalize_all(cfg.get('reminders'))
+            kept = [item for item in reminders if item['id'] != reminder_id]
+            if len(kept) == len(reminders):
+                return False
+            state = cfg.get(STATE_KEY) if isinstance(cfg.get(STATE_KEY), dict) else {}
+            once_fired = [i for i in (state.get('once_fired') or [])
+                          if i != reminder_id]
+            cfg['reminders'] = kept
+            cfg[STATE_KEY] = {**state, 'once_fired': once_fired}
+            self._save_settings(cfg)
+            # 只重建候选点，不调 reload()：reload 会把 _last 推到"现在"，
+            # 可能吞掉同一时间窗口里其它该响的提醒
+            self._all_reminders = normalize_all(kept)
+            self._reminders = [item for item in self._all_reminders
+                               if item.get('enabled')]
+            self._rebuild(self._now())
+            return True
+        except Exception as e:                      # noqa: BLE001
+            print(f'[reminder] 删除提醒失败: {e!r}')
+            return False
+
     def _disable_once(self):
         """一次性提醒响过之后停用，避免明天又冒出来。"""
         used = set(self._once_disarm)

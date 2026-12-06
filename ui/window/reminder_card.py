@@ -262,6 +262,7 @@ class ReminderCard(QWidget):
 
     cleared = Signal()
     nagged = Signal(dict)
+    item_finished = Signal(dict)     # 某一条被处理完（勾掉/自动收起/全部完成）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -358,6 +359,7 @@ class ReminderCard(QWidget):
                 'seconds': dismiss.get('seconds') or 8,
                 'unconfirmed': dismiss.get('unconfirmed'),
                 'retry_minutes': dismiss.get('retry_minutes') or 2,
+                'reminder': dict(reminder),      # 处理完时用它判断是不是一次性
             }
             row = _Row(item, self._remove, self.nagged.emit, self.frame)
             self._rows[key] = row
@@ -442,8 +444,10 @@ class ReminderCard(QWidget):
     def _finish_remove(self, key):
         row = self._rows.pop(key, None)
         if row is not None:
+            finished = dict(row.item)
             row.setParent(None)
             row.deleteLater()
+            self.item_finished.emit(finished)
         self._after_change()
 
     def _after_change(self):

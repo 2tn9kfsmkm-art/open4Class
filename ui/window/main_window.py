@@ -37,6 +37,7 @@ from ui.window.reminder_card import ReminderCard
 from ui.window.settings_window import SettingsDialog
 from services.loading import loadPool, wait_all
 from services.reminder_engine import ReminderEngine
+from core.reminder import KIND_CLOCK, REPEAT_ONCE
 
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
@@ -610,6 +611,8 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 self.reminder_card.cleared.connect(
                     self._on_reminder_card_cleared)
                 self.reminder_card.nagged.connect(self._on_reminder_nagged)
+                self.reminder_card.item_finished.connect(
+                    self._on_reminder_item_finished)
             self.reminder_card.set_avoid_rect(self._reminder_avoid_rect())
             self.reminder_card.add_items(items)
 
@@ -628,6 +631,15 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if self.reminder_card is not None:
             self.reminder_card.deleteLater()
         self.reminder_card = None
+
+    def _on_reminder_item_finished(self, payload):
+        """一次性提醒处理完就从列表删掉，别留一条停用的残骸。"""
+        reminder = (payload or {}).get('reminder') or {}
+        trigger = reminder.get('trigger') or {}
+        repeat = trigger.get('repeat') or {}
+        if trigger.get('kind') != KIND_CLOCK or repeat.get('type') != REPEAT_ONCE:
+            return
+        self.reminder_engine.remove_reminder(reminder.get('id'))
 
     def _on_reminder_nagged(self, item):
         """「隔一会儿再提醒」到点，重新响一声。"""

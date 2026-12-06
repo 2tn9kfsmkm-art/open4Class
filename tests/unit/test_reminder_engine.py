@@ -187,3 +187,20 @@ class TestReload:
         env['clock'].moment = datetime(2026, 12, 7, 8, 15)
         hits = env['engine'].tick()
         assert [h['reminder']['title'] for h in hits] == ['关窗']
+
+
+class TestRemoveReminder:
+    def test_removes_from_settings(self, env):
+        assert env['engine'].remove_reminder('r-a') is True
+        assert env['cfg']['reminders'] == []
+        assert env['engine'].tick() == []
+
+    def test_unknown_id_returns_false(self, env):
+        assert env['engine'].remove_reminder('nope') is False
+        assert len(env['cfg']['reminders']) == 1
+
+    def test_clears_once_fired_marker(self, env):
+        env['cfg']['reminder_state'] = {
+            'date': '2026-12-07', 'keys': [], 'once_fired': ['r-a']}
+        env['engine'].remove_reminder('r-a')
+        assert 'r-a' not in env['cfg']['reminder_state']['once_fired']
