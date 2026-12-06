@@ -79,6 +79,22 @@ class TestOnduty:
         store.save_onduty(DataFrame({"2026-11-02": ["曾   域 扫"]}))
         assert store.load_onduty().iloc[0, 0] == "曾   域 扫"
 
+    def test_job_with_space_splits_by_vocabulary(self, store):
+        """职务里带空格时，靠职务词表切分，不能按最后一个空格切。"""
+        store.save_onduty(
+            DataFrame({"2026-11-02": ["张三 擦 黑板"]}),
+            jobs=["扫", "擦 黑板"], names=["张三", "李四"])
+        entry = store._repo.list_onduty()[0]      # noqa: SLF001 - 断言结构化字段
+        assert (entry.student, entry.job) == ("张三", "擦 黑板")
+
+    def test_missing_job_keeps_full_name(self, store):
+        """只有姓名（没有职务）时，姓名里的空格不能被当成分隔符。"""
+        store.save_onduty(
+            DataFrame({"2026-11-02": ["曾 域"]}),
+            jobs=["扫"], names=["曾 域", "张三"])
+        entry = store._repo.list_onduty()[0]      # noqa: SLF001
+        assert (entry.student, entry.job) == ("曾 域", "")
+
     def test_empty(self, store):
         assert len(store.load_onduty()) == 0
 

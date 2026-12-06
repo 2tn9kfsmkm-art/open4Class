@@ -9,8 +9,65 @@ from datetime import timedelta
 
 import pandas as pd
 
+from core.onduty_cell import format_cell, split_cell
+
 TIME_FORMAT = '%Y-%m-%d'
 DEFAULT_JOBS = ['扫', '扫', '擦', '排', '理']
+
+WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+
+def weekday_label(d) -> str:
+    """返回「周一」…「周日」。"""
+    return WEEKDAY_LABELS[d.weekday()]
+
+
+def next_workday(d):
+    """把周末日期顺延到下一个工作日；工作日原样返回。
+
+    起始日期可以是一周里的任意一天，只有周末会被跳过 —— 界面用它做默认值和提示。
+    """
+    t = d
+    while t.weekday() >= 5:
+        t = t + timedelta(days=1)
+    return t
+
+
+def planned_dates(start, weeks, skip_weekend=True):
+    """生成时实际会排到的日期列表（与 ``build_onduty_df`` 内部完全一致）。
+
+    Args:
+        start: 起始日期（date / datetime），任意星期几都可以。
+        weeks: 周数。
+        skip_weekend: 为真时只取周一至周五。
+    """
+    return _weekday_dates(start, weeks, skip_weekend)
+
+
+def week_chunks(dates):
+    """按自然周（周一为一周之始）把连续日期切成块。
+
+    Args:
+        dates: 日期序列（date / datetime），按时间升序。
+    Returns:
+        ``[(该周的周一, [日期...]), ...]``。起始日不是周一时，第一块是不足一周的
+        部分周 —— 值日预览靠它把「周三开始」显示成「第 1 周：周三~周五」。
+    """
+    chunks = []
+    current_monday = None
+    current = []
+    for day in dates:
+        monday = day - timedelta(days=day.weekday())
+        if current_monday is None or monday != current_monday:
+            if current:
+                chunks.append((current_monday, current))
+            current_monday = monday
+            current = [day]
+        else:
+            current.append(day)
+    if current:
+        chunks.append((current_monday, current))
+    return chunks
 
 
 def _weekday_dates(start, weeks, skip_weekend):
@@ -101,7 +158,8 @@ def build_onduty_df(start, weeks, daily, names, jobs, skip_weekend=True,
         nonlocal stu_ord
         col = []
         for k in range(daily):
-            col.append(f'{names[stu_ord % len(names)]} {effective_jobs[k]}')
+            col.append(format_cell(names[stu_ord % len(names)],
+                                   effective_jobs[k]))
             stu_ord = (stu_ord + stride) % len(names)
         return col
 
@@ -163,7 +221,8 @@ def build_onduty_df_from_groups(start, weeks, groups, jobs, skip_weekend=True,
     df = pd.DataFrame()
     for i, day in enumerate(_weekday_dates(start, weeks, skip_weekend)):
         members = groups[group_keys[i % len(group_keys)]]
-        col = [f'{m} {jobs[k % len(jobs)]}' for k, m in enumerate(members)]
+        col = [format_cell(m, jobs[k % len(jobs)])
+               for k, m in enumerate(members)]
         if len(col) < max_size:
             col += [''] * (max_size - len(col))
         df[day.strftime(TIME_FORMAT)] = col
@@ -171,14 +230,16 @@ def build_onduty_df_from_groups(start, weeks, groups, jobs, skip_weekend=True,
     return df
 
 
-def compute_stats(df):
+def compute_stats(df, *, jobs=None, names=None):
     """统计每人值日次数。
 
     Args:
         df: 值日表 DataFrame（列是日期，单元格是"{姓名} {职务}"或空）。
+        jobs: 职务词表。给出后按词表末尾匹配切分，职务含空格也不会切错。
+        names: 学生名单。给出后用来校验姓名（"曾 域"这种带空格的姓名）。
     Returns:
         ``(Counter, 天数)``。单元格为空字符串或 NaN 时跳过；
-        姓名内部允许有空格，按最后一个空格切掉职务。
+        解析规则统一走 ``core.onduty_cell.split_cell``。
     """
     from collections import Counter
     counter = Counter()
@@ -191,9 +252,30 @@ def compute_stats(df):
             s = str(cell).strip()
             if not s:
                 continue
-            name = s.rsplit(None, 1)[0] if ' ' in s else s
-            counter[name] += 1
+            name, _job = split_cell(s, jobs=jobs, names=names)
+            counter[name or s] += 1
     return counter, len(df.columns)
+
+
+def collect_cell_problems(df, *, jobs=None, names=None):
+    """列出与名单/职务词表对不上的单元格，供生成预览提示。
+
+    Returns:
+        ``[(列名, 行下标, 单元格文本, 说明), ...]``；说明为空串的不收录。
+    """
+    from core.onduty_cell import describe_problems
+    problems = []
+    for col in df.columns:
+        for row, cell in enumerate(df[col]):
+            if cell is None or pd.isna(cell):
+                continue
+            text = str(cell).strip()
+            if not text:
+                continue
+            message = describe_problems(text, jobs=jobs, names=names)
+            if message:
+                problems.append((str(col), row, text, message))
+    return problems
 
 
 def split_groups(names, count: int) -> dict:

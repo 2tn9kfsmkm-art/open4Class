@@ -728,7 +728,7 @@ class OndutyPage(_Page):
         if df is None or df.empty:
             self.preview.setPlainText('（已选择"暂时不生成"）')
             return
-        counter, n_days = compute_stats(df)
+        counter, n_days = compute_stats(df, jobs=self._jobs())
         lines = [f'共 {n_days} 天 × {df.shape[0]} 人/天', '']
         lines.append(df.iloc[:, :min(5, df.shape[1])].to_string())
         lines.append('')

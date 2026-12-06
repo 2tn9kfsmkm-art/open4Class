@@ -209,12 +209,13 @@ class OndutyContentDelegate(QtWidgets.QStyledItemDelegate):
     def createEditor(self, parent, option, index):
         """改为弹窗编辑：单元格太窄，塞两个下拉会互相挤。"""
         value = index.model().data(index, QtCore.Qt.ItemDataRole.EditRole) or ''
-        name, job = _split_name_job(str(value))
+        name, job = _split_name_job(str(value), self.jobs, self.names)
 
         dlg = OndutyEditDialog(self.names, self.jobs, name, job, parent)
         if dlg.exec():
             n, j = dlg.values()
-            text = ' '.join(x for x in (n, j) if x)
+            from core.onduty_cell import format_cell
+            text = format_cell(n, j)
             index.model().setData(index, text, QtCore.Qt.ItemDataRole.EditRole)
         # 不返回内联编辑器，编辑到此结束
         return None
@@ -266,14 +267,10 @@ class QNoDelegate(QtWidgets.QStyledItemDelegate):
     def setModelData(self, editor, model, index):
         pass
 
-def _split_name_job(text: str):
-    """按最后一个空白切分「姓名 职务」，姓名里的空格保留。"""
-    parts = str(text).strip().rsplit(None, 1)
-    if len(parts) == 2:
-        return parts[0], parts[1]
-    if len(parts) == 1:
-        return parts[0], ''
-    return '', ''
+def _split_name_job(text: str, jobs=None, names=None):
+    """切「姓名 职务」——统一走 core.onduty_cell，规则只有那一份。"""
+    from core.onduty_cell import split_cell
+    return split_cell(text, jobs=jobs, names=names)
 
 
 class OndutyEditDialog(QtWidgets.QDialog):

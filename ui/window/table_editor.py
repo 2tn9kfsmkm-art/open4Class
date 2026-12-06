@@ -186,8 +186,13 @@ class TableEditor(QDialog, wn_Onduty):
         QDialog.reject(self)
 
     def closeEvent(self, e):
-        """右上角 X 视为取消。"""
-        e.accept()
+        """右上角 X 视为取消。
+
+        必须走 QDialog 的实现：它会调用 reject() 并发 ``finished``。
+        早先这里只写了 ``e.accept()``，窗口关掉了却没人收到 finished ——
+        调用方既不会刷新界面，也不会销毁窗口（每开一次多留一份）。
+        """
+        super().closeEvent(e)
 
     '''
     def addColumn(self):

@@ -13,6 +13,7 @@ from pandas import DataFrame
 
 from config import CLASS_WEEKDAYS, DB_PATH
 from core.models import AppEntry, OndutyEntry
+from core.onduty_cell import format_cell, split_cell
 from data.sqlite_repo import SqliteRepository
 from data.store import APPS_COLUMNS, Store
 
@@ -109,11 +110,36 @@ class SqliteStore(Store):
             column = []
             for slot in range(5):
                 entry = by_day[day].get(slot)
-                column.append(f'{entry.student} {entry.job}'.strip() if entry else '')
+                column.append(
+                    format_cell(entry.student, entry.job) if entry else '')
             columns[day.isoformat()] = column
         return DataFrame(columns)
 
-    def save_onduty(self, df: DataFrame) -> None:
+    def _onduty_vocab(self, jobs, names):
+        """职务词表 / 名单：调用方没给就自己去 settings 和库里取。
+
+        store 层不该依赖界面，但值日单元格的解析**需要**职务词表才切得准
+        （"擦 黑板" 这种职务里带空格的），所以在方法内惰性读取，失败就退回
+        纯空白切分。
+        """
+        if jobs is None:
+            jobs = []
+            try:
+                from config import load_user_settings
+                cfg = load_user_settings()
+                jobs = list(cfg.get('onduty_jobs') or [])
+                jobs += list(cfg.get('onduty_daily_template') or [])
+            except Exception:                   # noqa: BLE001
+                jobs = []
+        if names is None:
+            try:
+                names = self.load_names()['name'].tolist()
+            except Exception:                   # noqa: BLE001
+                names = []
+        return jobs, names
+
+    def save_onduty(self, df: DataFrame, *, jobs=None, names=None) -> None:
+        jobs, names = self._onduty_vocab(jobs, names)
         entries = []
         for column in df.columns:
             try:
@@ -126,10 +152,10 @@ class SqliteStore(Store):
                 text = '' if cell is None or str(cell) == 'nan' else str(cell).strip()
                 if not text:
                     continue
-                parts = text.rsplit(None, 1)
-                student = parts[0]
-                job = parts[1] if len(parts) == 2 else ''
-                entries.append(OndutyEntry(day, slot, student, job))
+                name, job = split_cell(text, jobs=jobs, names=names)
+                if not name and not job:
+                    continue
+                entries.append(OndutyEntry(day, slot, name, job))
         self._repo.replace_onduty(entries)
 
     # ---------------- 应用链接 ----------------

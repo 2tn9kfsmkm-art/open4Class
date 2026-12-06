@@ -1,11 +1,13 @@
 import os
 from datetime import datetime
 from collections import Counter
+from functools import partial
 
 from PySide6.QtWidgets import (
     QCheckBox, QDialogButtonBox,
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QCheckBox, QToolButton,
+    QLabel, QLineEdit, QPushButton, QSpinBox, QDoubleSpinBox, QCheckBox,
+    QToolButton,
     QDateEdit, QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QFrame,
     QAbstractItemView, QHeaderView, QComboBox, QSizePolicy, QTextEdit,
@@ -28,13 +30,22 @@ from config import (
     load_user_settings, save_user_settings,
 )
 from ondutySpawn import (
+    TIME_FORMAT,
     build_onduty_df, build_onduty_df_from_groups,
-    read_names, read_groups, compute_stats,
+    read_names, read_groups, compute_stats, collect_cell_problems,
+    next_workday, planned_dates, week_chunks, weekday_label,
     write_sample_name_csv, write_sample_group_csv, open_file_external,
 )
 from services.imports import read_table, write_template
 from ui.component.touch import enable_touch_scroll
+from ui.window.reminder_settings import ReminderSettingsWidget
 from tools.SettingsWidgetBase import SettingsWidgetBase
+
+
+def _current_version() -> str:
+    """当前程序版本（打包版读同目录的 version.txt，源码运行显示 0.0.0-dev）。"""
+    from services import updater
+    return updater.current_version()
 
 
 # ============================================================
@@ -52,9 +63,14 @@ class OndutySpawnWidget(SettingsWidgetBase):
         layout = QVBoxLayout(self)
         self.layout_form = QFormLayout()
 
-        self.start_date_de = QDateEdit(QDate.currentDate())
+        # 起始日期可以是任意工作日；周末自动顺延到下一个周一
+        default_start = next_workday(datetime.now().date())
+        self.start_date_de = QDateEdit(
+            QDate(default_start.year, default_start.month, default_start.day))
         self.start_date_de.setCalendarPopup(True)
         self.start_date_de.setDisplayFormat('yyyy-MM-dd')
+        self.start_date_de.setToolTip(
+            '可以是周一到周五的任意一天；选到周末会自动从下个周一开始')
         self.layout_form.addRow('起始日期：', self.start_date_de)
 
         self.weeks_sb = QSpinBox()
@@ -117,6 +133,12 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.skip_weekend_cb.setChecked(True)
         self.layout_form.addRow('', self.skip_weekend_cb)
 
+        # 实时说明：从哪天开始、到哪天结束（选到周末时说明会顺延）
+        self.start_hint = QLabel('')
+        self.start_hint.setWordWrap(True)
+        self.start_hint.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.layout_form.addRow('', self.start_hint)
+
         self.overwrite_cb = QCheckBox('覆盖现有值日表')
         self.layout_form.addRow('', self.overwrite_cb)
 
@@ -126,7 +148,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self._build_adv_panel(layout)
 
         # 预览
-        layout.addWidget(QLabel('预览（前 5 天 + 统计）：'))
+        layout.addWidget(QLabel('预览（前两周 + 统计）：'))
         self.preview_tb = QTextBrowser()
         self.preview_tb.setMinimumHeight(160)
         layout.addWidget(self.preview_tb)
@@ -163,7 +185,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.open_csv_btn.clicked.connect(self._open_onduty_csv)
         self.reset_btn.clicked.connect(self.reset)
         self.save_btn.clicked.connect(self.save)
+        self.start_date_de.dateChanged.connect(self._update_start_hint)
+        self.weeks_sb.valueChanged.connect(self._update_start_hint)
+        self.skip_weekend_cb.toggled.connect(self._update_start_hint)
 
+        self._update_start_hint()
         self._on_mode_changed()
 
     def _build_adv_panel(self, parent_layout):
@@ -344,6 +370,34 @@ class OndutySpawnWidget(SettingsWidgetBase):
             parts.append('）')
             return df, ''.join(parts)
 
+    # ---------- 起始日期提示 ----------
+    def _update_start_hint(self):
+        """实时告诉用户：从哪天开始、到哪天结束；选到周末时说明会顺延。"""
+        start = self.start_date_de.date().toPython()
+        weeks = self.weeks_sb.value()
+        skip = self.skip_weekend_cb.isChecked()
+
+        real = next_workday(start) if skip else start
+        dates = planned_dates(real, weeks, skip)
+        if not dates:
+            self.start_hint.setText('')
+            return
+
+        first, last = dates[0], dates[-1]
+        if skip and real != start:
+            head = (f'{start:%Y-%m-%d} 是{weekday_label(start)}，周末不排，'
+                    f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起')
+        else:
+            head = f'从 {first:%Y-%m-%d}（{weekday_label(first)}）起'
+
+        if skip:
+            body = f'连续 {len(dates)} 个工作日（{weeks} 周）'
+        else:
+            body = f'连续 {len(dates)} 天（{weeks} 周，含周末）'
+
+        self.start_hint.setText(
+            f'{head}{body}，到 {last:%Y-%m-%d}（{weekday_label(last)}）')
+
     # ---------- 预览 / 生成 ----------
     def refresh_preview(self):
         try:
@@ -352,10 +406,38 @@ class OndutySpawnWidget(SettingsWidgetBase):
             self.preview_tb.setPlainText(f'预览失败：{e!r}')
             return
 
-        n_show = min(5, df.shape[1])
-        preview = df.iloc[:, :n_show].to_string()
+        # 按自然周分组显示：周三开始时不会被看成「排错了」
+        days = []
+        for col in df.columns:
+            try:
+                days.append(datetime.strptime(str(col), TIME_FORMAT).date())
+            except ValueError:
+                continue
 
-        counter, n_days = compute_stats(df)
+        blocks = []
+        shown = 0
+        for index, (_monday, chunk) in enumerate(week_chunks(days), 1):
+            if index > 2:
+                break
+            cols = [d.strftime(TIME_FORMAT) for d in chunk]
+            sub = df[cols].copy()
+            sub.columns = [weekday_label(d) for d in chunk]
+            span = f'{chunk[0]:%m-%d} ~ {chunk[-1]:%m-%d}'
+            blocks.append(
+                f'第 {index} 周（{span}，{len(chunk)} 天）\n{sub.to_string()}')
+            shown += len(chunk)
+
+        preview = '\n\n'.join(blocks) if blocks else '（没有可预览的日期）'
+        more = '' if shown >= len(days) else '（只列前两周）'
+
+        # 统计与自检都需要职务词表/名单：职务里可能带空格，靠词表才切得准
+        jobs_vocab = [j.strip() for j in self.jobs_le.text().split(',') if j.strip()]
+        try:
+            names_vocab = shared_store().load_names()['name'].tolist()
+        except Exception:                       # noqa: BLE001
+            names_vocab = []
+
+        counter, n_days = compute_stats(df, jobs=jobs_vocab, names=names_vocab)
         stat_section = ''
         if counter:
             counts = list(counter.values())
@@ -376,10 +458,24 @@ class OndutySpawnWidget(SettingsWidgetBase):
                 f'\n\n值日统计（{len(counter)} 人，'
                 f'平均 {expected:.1f} 次/人）{warn_str}\n{lines}')
 
+        # 自检：列出与名单/职务词表对不上的单元格（多见于手改过的旧数据）
+        problems = collect_cell_problems(df, jobs=jobs_vocab, names=names_vocab)
+        problem_section = ''
+        if problems:
+            shown = problems[:5]
+            lines = '\n'.join(
+                f'  {col} 第{row + 1}行「{text}」：{msg}'
+                for col, row, text, msg in shown)
+            more = (f'\n  …… 另有 {len(problems) - len(shown)} 处'
+                    if len(problems) > len(shown) else '')
+            problem_section = (
+                '\n\n⚠ 有单元格和名单/职务对不上（可能是手改过的），'
+                f'共 {len(problems)} 处：\n{lines}{more}')
+
         self.preview_tb.setPlainText(
             f'{summary}\n'
-            f'共 {n_days} 天 × {df.shape[0]} 人/天\n\n'
-            f'{preview}{stat_section}'
+            f'共 {n_days} 天 × {df.shape[0]} 人/天{more}\n\n'
+            f'{preview}{stat_section}{problem_section}'
         )
 
     def generate(self):
@@ -404,9 +500,11 @@ class OndutySpawnWidget(SettingsWidgetBase):
             QMessageBox.warning(self, '写入失败', f'{e!r}')
             return
 
+        days = [str(c) for c in df.columns]
+        span = f'{days[0]} ~ {days[-1]}' if days else '—'
         QMessageBox.information(
             self, '完成',
-            f'{summary}\n已生成 {df.shape[1]} 天值日表')
+            f'{summary}\n已生成 {df.shape[1]} 天值日表\n{span}')
         self.changed.emit()
         notify_saved(self)
 
@@ -1001,6 +1099,32 @@ class GeneralWidget(SettingsWidgetBase):
         self.reset_btn.clicked.connect(self._load)
         self.save_btn.clicked.connect(self.save)
 
+        # ---------- 更新 ----------
+        update_line = QFrame()
+        update_line.setFrameShape(QFrame.HLine)
+        update_line.setStyleSheet('color: #E0E0E0;')
+        layout.addRow(update_line)
+
+        update_title = QLabel('更新')
+        update_title.setStyleSheet('font-size: 12pt; font-weight: bold;')
+        layout.addRow(update_title)
+
+        self.auto_update_cb = QCheckBox('启动时自动检查更新（每天最多一次）')
+        self.auto_update_cb.setToolTip(
+            '只向 GitHub 查询最新版本号；不上传班级数据，也不在后台自动安装')
+        layout.addRow('', self.auto_update_cb)
+
+        update_row = QHBoxLayout()
+        self.version_l = QLabel(f'当前版本 {_current_version()}')
+        self.version_l.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.update_btn = QPushButton('检查更新…')
+        self.update_btn.clicked.connect(self._on_check_update)
+        self._update_checker = None
+        update_row.addWidget(self.version_l)
+        update_row.addWidget(self.update_btn)
+        update_row.addStretch(1)
+        layout.addRow('', update_row)
+
         # ---------- 危险操作 ----------
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
@@ -1072,6 +1196,50 @@ class GeneralWidget(SettingsWidgetBase):
         else:
             from PySide6.QtWidgets import QApplication
             QApplication.instance().quit()
+
+    # ---------- 检查更新 ----------
+    def _on_check_update(self):
+        """手动检查更新：有新版本就打开更新窗口，否则提示已是最新。"""
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateChecker, UpdateDialog
+
+        if self._update_checker is not None:
+            return
+
+        self.update_btn.setEnabled(False)
+        self.update_btn.setText('正在检查…')
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+
+        checker = UpdateChecker(self)
+
+        def restore():
+            QApplication.restoreOverrideCursor()
+            self.update_btn.setEnabled(True)
+            self.update_btn.setText('检查更新…')
+            # 延后一拍再放掉引用：当前还在它自己的信号里，立刻置空会让对象被回收
+            QTimer.singleShot(0, lambda: setattr(self, '_update_checker', None))
+
+        def on_found(release, current):
+            restore()
+            if release.get('prerelease') or not is_newer(release.get('version'), current):
+                QMessageBox.information(
+                    self, '检查更新', f'已经是最新版本（{current}）。')
+                return
+            dlg = UpdateDialog(release, current, self,
+                               can_auto_install=updater.is_installed_build())
+            dlg.exec()
+
+        def on_failed(message):
+            restore()
+            QMessageBox.warning(
+                self, '检查更新失败',
+                f'{message}\n\n可以稍后再试，或到发布页手动下载安装包。')
+
+        checker.found.connect(on_found)
+        checker.failed.connect(on_failed)
+        self._update_checker = checker
+        checker.start()
 
     # ---------- 导入模板 / 重跑向导 ----------
     def _on_template(self):
@@ -1255,6 +1423,7 @@ class GeneralWidget(SettingsWidgetBase):
         self.short_le.setText(cfg['class_short_name'])
         self.full_le.setText(cfg['class_full_name'])
         self.school_le.setText(cfg['school_name'])
+        self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
 
         self._theme_pending = None
         self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
@@ -1279,6 +1448,7 @@ class GeneralWidget(SettingsWidgetBase):
         cfg['class_short_name'] = self.short_le.text().strip()
         cfg['class_full_name'] = self.full_le.text().strip()
         cfg['school_name'] = self.school_le.text().strip()
+        cfg['auto_check_update'] = self.auto_update_cb.isChecked()
         if self._theme_pending:
             cfg['theme_color'] = self._theme_pending
         save_user_settings(cfg)
@@ -1643,6 +1813,11 @@ class SettingsDialog(QDialog):
 
         self.tabs.addTab(self._wrap_scroll(self.countdown_widget), '倒计时')
 
+        self.reminder_widget = ReminderSettingsWidget(self)
+        self.reminder_widget.changed.connect(
+            lambda: self._dirty.add('reminders'))
+        self.tabs.addTab(self._wrap_scroll(self.reminder_widget), '提醒')
+
         self.app_widget = AppLinkWidget(self)
         self.app_widget.changed.connect(lambda: self._dirty.add('apps'))
         self.tabs.addTab(self._wrap_scroll(self.app_widget), '应用链接')
@@ -1656,6 +1831,9 @@ class SettingsDialog(QDialog):
         self.general_widget = GeneralWidget(self)
         self.general_widget.changed.connect(lambda: self._dirty.add('general'))
         self.tabs.addTab(self._wrap_scroll(self.general_widget), '通用')
+
+        self._prompting = False
+        self._install_unsaved_tracking()
 
         bottom = QHBoxLayout()
         self.saved_l = QLabel('')
@@ -1697,8 +1875,173 @@ class SettingsDialog(QDialog):
         if p is not None and hasattr(p, 'openWn_Message'):
             p.openWn_Message()
 
-    def accept(self):
+    def done(self, result):
+        """关闭设置（按钮 / X / Esc）时：有未保存改动先问一句，再通知主窗口。
+
+        `_dirty` 记录的是「本次会话里保存过的页签」，用来让主窗口刷新；
+        「有没有未保存的改动」是另一回事，用页签的界面快照比对得出。
+        """
+        if not self._prompting:
+            pending = self.dirty_tabs()
+            if pending:
+                choice = QMessageBox.question(
+                    self, '还有改动没保存',
+                    '这些页签的改动还没保存：\n\n　' + '、'.join(pending) + '\n\n'
+                    '要保存后关闭吗？',
+                    QMessageBox.StandardButton.Save
+                    | QMessageBox.StandardButton.Discard
+                    | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Save)
+                if choice == QMessageBox.StandardButton.Cancel:
+                    return
+                if choice == QMessageBox.StandardButton.Save:
+                    self._prompting = True
+                    try:
+                        if not self._save_pending(pending):
+                            return          # 某个页签保存失败，停在那一页
+                    finally:
+                        self._prompting = False
+        self._finish_close(result)
+
+    # ---------- 未保存改动 ----------
+    def _tab_widgets(self):
+        return {
+            '值日生生成': self.onduty_widget,
+            '名单': self.stu_widget,
+            '课程': self.course_widget,
+            '作息': self.schedule_widget,
+            '倒计时': self.countdown_widget,
+            '提醒': self.reminder_widget,
+            '应用链接': self.app_widget,
+            '消息': self.message_tab,
+            '通用': self.general_widget,
+        }
+
+    @staticmethod
+    def _view_cells(view):
+        """把一个视图里的可见内容读成字符串列表；读不到返回 None。
+
+        QListWidget / QTableWidget 的底层 model 在 PySide6 里没有公开
+        columnCount()（会报"private method"），所以走控件自己的接口。
+        """
+        cells = []
+        if isinstance(view, QTableWidget):
+            for row in range(view.rowCount()):
+                for col in range(view.columnCount()):
+                    item = view.item(row, col)
+                    if item is None:
+                        cells.append('')
+                    else:
+                        cells.append(
+                            f'{item.text()}|{int(item.checkState().value)}')
+            return cells
+        if isinstance(view, QListWidget):
+            for index in range(view.count()):
+                item = view.item(index)
+                cells.append(item.text() if item is not None else '')
+            return cells
+
+        model = view.model()
+        if model is None:
+            return None
+        rows = model.rowCount()
+        cols = model.columnCount()
+        for row in range(rows):
+            for col in range(cols):
+                value = model.data(model.index(row, col),
+                                   Qt.ItemDataRole.DisplayRole)
+                cells.append('' if value is None else str(value))
+        return cells
+
+    def _signature(self, widget) -> tuple:
+        """界面当前状态的指纹：文本、数值、勾选、下拉、表格内容。"""
+        if widget is None:
+            return ()
+        parts = []
+        for child in widget.findChildren(QLineEdit):
+            parts.append(('line', child.text()))
+        for cls in (QSpinBox, QDoubleSpinBox, QDateEdit):
+            for child in widget.findChildren(cls):
+                parts.append((cls.__name__, child.text()))
+        for child in widget.findChildren(QComboBox):
+            parts.append(('combo', child.currentIndex()))
+        for child in widget.findChildren(QCheckBox):
+            parts.append(('check', child.isChecked()))
+        for view in widget.findChildren(QAbstractItemView):
+            try:
+                cells = self._view_cells(view)
+                if cells is not None:
+                    parts.append(('view', tuple(cells)))
+            except Exception as e:              # noqa: BLE001
+                # 某个视图读不出来也不能影响设置窗口打开
+                print(f'[settings] 快照读取失败: {e!r}')
+        # 通用页的主题色 / 学校图标是"待保存"状态，不在控件里，单独计入
+        for attr in ('_theme_pending', '_logo_pending', '_logo_reset'):
+            parts.append((attr, repr(getattr(widget, attr, None))))
+        return tuple(parts)
+
+    def _install_unsaved_tracking(self):
+        self._snapshots = {}
+        for name, widget in self._tab_widgets().items():
+            self._snapshots[name] = self._signature(widget)
+            if widget is None:
+                continue
+            signal = getattr(widget, 'changed', None)   # 「消息」页没有这个信号
+            if signal is not None:
+                signal.connect(partial(self._refresh_snapshot, name))
+            # 「重置」会把界面拉回库里状态，不算未保存
+            for button in widget.findChildren(QPushButton):
+                if button.text().strip().startswith('重置'):
+                    button.clicked.connect(
+                        partial(self._refresh_snapshot, name))
+
+    def _refresh_snapshot(self, name):
+        widget = self._tab_widgets().get(name)
+        if widget is not None:
+            self._snapshots[name] = self._signature(widget)
+
+    def dirty_tabs(self) -> list:
+        """哪些页签的界面和上次加载/保存时不一样。"""
+        pending = []
+        for name, widget in self._tab_widgets().items():
+            if widget is None:
+                continue
+            try:
+                if self._signature(widget) != self._snapshots.get(name):
+                    pending.append(name)
+            except Exception as e:                  # noqa: BLE001
+                print(f'[settings] 检查未保存改动失败({name}): {e!r}')
+        return pending
+
+    def _tab_index(self, widget) -> int:
+        for index in range(self.tabs.count()):
+            area = self.tabs.widget(index)
+            if area is not None and area.widget() is widget:
+                return index
+        return -1
+
+    def _save_pending(self, pending) -> bool:
+        """按页签顺序保存；有一个没保存成功就切到那一页并中止关闭。
+
+        保存成功时页签会 emit changed，快照随之刷新；被校验拦下的页签
+        快照不变，这里据此判断"没保存成功"。
+        """
+        order = sorted(pending, key=lambda name: self._tab_index(
+            self._tab_widgets().get(name)))
+        for name in order:
+            widget = self._tab_widgets().get(name)
+            if widget is None:
+                continue
+            widget.save()
+            if self._signature(widget) != self._snapshots.get(name):
+                index = self._tab_index(widget)
+                if index >= 0:
+                    self.tabs.setCurrentIndex(index)
+                return False
+        return True
+
+    def _finish_close(self, result):
         if self._dirty:
             self.changed.emit(set(self._dirty))
             self._dirty.clear()
-        super().accept()
+        super().done(result)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from pandas import DataFrame
@@ -130,6 +132,44 @@ def test_onduty_groups_are_kept():
     assert preview.onduty['group_count'] == 2
     assert preview.onduty['groups'] == {'第1组': ['张三', '王五'], '第2组': ['李四']}
     assert preview.onduty['skip_weekend'] is False
+
+
+def test_onduty_groups_drop_members_not_in_roster():
+    payload = full_payload()
+    payload['onduty'] = {
+        'mode': 'groups',
+        'start': '2026-11-09',
+        'groups': {
+            '第1组': ['张三', '转学生', '王五', '张三'],
+            '第2组': ['李四', '已转走'],
+            '空组': ['路人'],
+        },
+    }
+
+    preview = parse_payload(payload)
+
+    assert preview.onduty['groups'] == {'第1组': ['张三', '王五'], '第2组': ['李四']}
+
+
+def test_onduty_groups_all_unknown_are_dropped():
+    payload = full_payload()
+    payload['onduty'] = {'mode': 'groups', 'groups': {'第1组': ['路人甲']}}
+
+    preview = parse_payload(payload)
+
+    assert 'groups' not in preview.onduty
+
+
+def test_duplicate_check_scales_to_large_roster():
+    names = [f'学生{i}' for i in range(20000)]
+    payload = {'v': 1, 'names': names, 'classlist': [['语文']]}
+
+    started = time.monotonic()
+    preview = parse_payload(payload)
+    elapsed = time.monotonic() - started
+
+    assert len(preview.names) == 20000
+    assert elapsed < 5.0, f'重名检查耗时 {elapsed:.1f}s，可能退化回 O(n²)'
 
 
 def test_onduty_daily_is_capped_to_roster():

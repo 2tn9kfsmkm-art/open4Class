@@ -209,4 +209,5 @@ class wn_Message(wn_Mes, QDialog):
             elif ans == QMessageBox.Cancel:
                 e.ignore()
                 return
-        e.accept()
+        # 交给 QDialog：它会 reject() 并发 finished，调用方才能销毁窗口
+        super().closeEvent(e)

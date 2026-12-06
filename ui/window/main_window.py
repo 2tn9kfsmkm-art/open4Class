@@ -21,6 +21,7 @@ from ui.component.dropable_table import (
 from ui.window.add_app_dialog import AddApp, LoadApp
 import bootstrap
 from ui.component.dialogs import wn_random
+from ui.component.nonmodal import SingleDialogMixin
 from ui.window.message_editor import wn_Message
 from ui.window.setup_wizard import SetupWizard
 from ui.window.table_editor import TableEditor
@@ -32,13 +33,16 @@ from ui.component.winutil import (
     force_foreground, foreground_covers_screen, is_shell_foreground,
 )
 from ui.window.mini_window import MiniController
+from ui.window.reminder_card import ReminderCard
 from ui.window.settings_window import SettingsDialog
 from services.loading import loadPool, wait_all
+from services.reminder_engine import ReminderEngine
+from core.reminder import KIND_CLOCK, REPEAT_ONCE
 
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, get_onduty_jobs, school_logo_path
+from config import load_user_settings, save_user_settings, get_onduty_jobs, school_logo_path
 from data.store import shared_store
 
 
@@ -68,7 +72,7 @@ def _save_onduty_from_editor(df):
         print(f'[onduty] 同步到存储失败: {e!r}')
 
 
-class Main(wn_Main, QMainWindow):
+class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         ensure_data_json()
@@ -164,6 +168,73 @@ class Main(wn_Main, QMainWindow):
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
+
+        # 待办提醒：引擎每 5 秒扫一次，到点弹右下角卡片
+        self.reminder_card = None
+        self.reminder_engine = ReminderEngine(
+            settings_getter=load_user_settings,
+            save_settings=save_user_settings,
+            parent=self)
+        self.reminder_engine.due.connect(self._on_reminders_due)
+        self.reminder_engine.start()
+
+        # 启动后静默查一次更新（每天最多一次；失败不打扰）
+        self._update_checker = None
+        QTimer.singleShot(5000, self._start_auto_update_check)
+
+    # ---------- 自动更新 ----------
+    def _start_auto_update_check(self):
+        """开机自动检查更新：仅安装版、每天最多一次、失败静默。"""
+        try:
+            from services import updater
+            if not updater.is_installed_build():
+                return
+            cfg = load_user_settings()
+            if not cfg.get('auto_check_update', True):
+                return
+            if not updater.should_check(cfg.get('last_update_check', '')):
+                return
+
+            from ui.window.update_dialog import UpdateChecker
+            checker = UpdateChecker(self)
+            checker.found.connect(self._on_update_found)
+            checker.failed.connect(
+                lambda _msg: QTimer.singleShot(
+                    0, lambda: setattr(self, '_update_checker', None)))
+            self._update_checker = checker
+            checker.start()
+        except Exception as e:                  # noqa: BLE001
+            print(f'[update] 自动检查失败: {e!r}')
+            self._update_checker = None
+
+    def _on_update_found(self, release, current):
+        from core.release import is_newer
+        from services import updater
+        from ui.window.update_dialog import UpdateDialog
+
+        self._update_checker = None
+        self._remember_update_check()
+        if release.get('prerelease'):
+            return
+        version = release.get('version')
+        if not is_newer(version, current):
+            return
+        if load_user_settings().get('skipped_version') == version:
+            return                            # 这个版本用户已经点过「稍后」
+
+        dialog = UpdateDialog(release, current, self, can_auto_install=True)
+        if dialog.exec() != dialog.Accepted:
+            self._remember_update_check(skipped_version=version)
+
+    def _remember_update_check(self, **fields):
+        try:
+            from services import updater
+            cfg = load_user_settings()
+            cfg['last_update_check'] = updater.now_stamp()
+            cfg.update(fields)
+            save_user_settings(cfg)
+        except Exception:                       # noqa: BLE001
+            pass
 
     def reload_data(self):
         """重新跑一遍数据加载（重跑向导后调用）。"""
@@ -334,6 +405,12 @@ class Main(wn_Main, QMainWindow):
 
     def quit_app(self):
         self._really_quit = True
+        try:
+            self.reminder_engine.stop()
+        except Exception:                       # noqa: BLE001
+            pass
+        if self.reminder_card is not None:
+            self.reminder_card.close()
         self.close()
 
     def updateClock(self):
@@ -511,9 +588,100 @@ class Main(wn_Main, QMainWindow):
                 'classlist': self._reload_classlist,
                 'onduty':    self._reload_onduty,
                 'countdown': self._render_countdowns,   # 新增
+                'reminders': self._reload_reminders,
             }.get(k)
             if fn:
                 fn()
+
+    # ---------- 待办提醒 ----------
+    def _reload_reminders(self):
+        """设置里改完提醒：重读配置并重算今天的候选点。"""
+        try:
+            self.reminder_engine.reload()
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'重新加载失败: {e!r}')
+
+    def _on_reminders_due(self, items):
+        """引擎说「该响这些了」：弹卡片 + 托盘气泡 + 可选提示音。"""
+        if not items:
+            return
+        try:
+            if self.reminder_card is None:
+                self.reminder_card = ReminderCard()
+                self.reminder_card.cleared.connect(
+                    self._on_reminder_card_cleared)
+                self.reminder_card.nagged.connect(self._on_reminder_nagged)
+                self.reminder_card.item_finished.connect(
+                    self._on_reminder_item_finished)
+            self.reminder_card.set_avoid_rect(self._reminder_avoid_rect())
+            self.reminder_card.add_items(items)
+
+            titles = '、'.join(
+                str((entry.get('reminder') or {}).get('title') or '提醒')
+                for entry in items[:3])
+            if self.tray is not None:
+                self.tray.notify('现在要做', titles)
+            if self._reminder_sound_enabled(items):
+                self._play_reminder_sound()
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'弹出提醒失败: {e!r}')
+
+    def _on_reminder_card_cleared(self):
+        """卡片清空后丢掉引用，下次到点再新建（避免留着空窗口）。"""
+        if self.reminder_card is not None:
+            self.reminder_card.deleteLater()
+        self.reminder_card = None
+
+    def _on_reminder_item_finished(self, payload):
+        """一次性提醒处理完就从列表删掉，别留一条停用的残骸。"""
+        reminder = (payload or {}).get('reminder') or {}
+        trigger = reminder.get('trigger') or {}
+        repeat = trigger.get('repeat') or {}
+        if trigger.get('kind') != KIND_CLOCK or repeat.get('type') != REPEAT_ONCE:
+            return
+        self.reminder_engine.remove_reminder(reminder.get('id'))
+
+    def _on_reminder_nagged(self, item):
+        """「隔一会儿再提醒」到点，重新响一声。"""
+        if self._reminder_sound_enabled([{'reminder': item}]):
+            self._play_reminder_sound()
+
+    def _reminder_sound_enabled(self, items) -> bool:
+        """单条设置优先：True 强制响，False 强制静音，None 跟随全局。"""
+        try:
+            global_on = bool(load_user_settings().get('reminder_sound'))
+        except Exception:                       # noqa: BLE001
+            global_on = False
+        forced = [((entry.get('reminder') or {}).get('sound'))
+                  for entry in items or []]
+        if any(flag is True for flag in forced):
+            return True
+        if forced and all(flag is False for flag in forced):
+            return False
+        return global_on
+
+    @staticmethod
+    def _play_reminder_sound():
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:                       # noqa: BLE001
+            pass
+
+    def _reminder_avoid_rect(self):
+        """悬浮层此刻占的位置（右下角小方块 / 顶部条），卡片要避开。"""
+        try:
+            mini = self.mini
+            rects = [widget.frameGeometry() for widget in (mini.chip, mini.bar)
+                     if widget.isVisible()]
+            if not rects:
+                return None
+            rect = rects[0]
+            for extra in rects[1:]:
+                rect = rect.united(extra)
+            return rect
+        except Exception:                       # noqa: BLE001
+            return None
 
     def _reload_general(self):
         cfg = load_user_settings()
@@ -536,48 +704,55 @@ class Main(wn_Main, QMainWindow):
 
 
     def openWn_random(self):
+        # 非模态下连点会开出多个「随机点人」窗口。
+        # 但再点一次的本意是「再抽一个人」，所以复用已有窗口并重新抽，
+        # 而不是简单地把旧窗口抬到前面（那样点了没反应，像卡住）。
+        if self.reuse_dialog('wn_random'):
+            self.wn_random.retry()
+            return
         names = self.data['stu_model']._df['name'].tolist()
-        self.wn_random = wn_random(data=names)
-        self.wn_random.setModal(False)      # 非模态：开着也能操作主界面
-        self.wn_random.finished.connect(
-            lambda _=0, d=self.wn_random: d.deleteLater())
-        self.wn_random.show()
-        self.wn_random.raise_()
+        dlg = self.track_dialog('wn_random', wn_random(data=names))
+        dlg.show()
+        dlg.raise_()
 
     def openWn_classlist(self, lesson: QModelIndex|None = None):
-        if lesson is not None:
-            data = lesson.data()
-            self.onduty_tv.clearSelection()
-            selected_index = list(zip(*where(
-                self.data['model_classlist_today']._df == data)))
+        # 同一个编辑窗口同时只能存在一个：两个编辑器共用一个 model，
+        # 后关的那个会把先改的内容覆盖掉
+        if self.reuse_dialog('wn_classlist'):
+            return
+        if lesson is None:
+            return
+        data = lesson.data()
+        self.onduty_tv.clearSelection()
+        selected_index = list(zip(*where(
+            self.data['model_classlist_today']._df == data)))
 
-            # 按实际行数决定窗口大小（+1 为表头行）
-            n_rows = self.data['model_classlist_today']._df.shape[0]
-            show_size = f'{max(n_rows + 1, 2)}x5'
+        # 按实际行数决定窗口大小（+1 为表头行）
+        n_rows = self.data['model_classlist_today']._df.shape[0]
+        show_size = f'{max(n_rows + 1, 2)}x5'
 
-            if len(selected_index):
-                self.wn_classlist = TableEditor(
-                    self.data['model_classlist_today'],
-                    selected_index=selected_index,
-                    filter=self.data['classes'], title='调整课表',
-                    savepath='',
-                    on_save=_save_today_classlist,
-                    show_size=show_size, default_simple=True,
-                    row_ops=True)                       # ← 允许加/删行
-            else:
-                self.wn_classlist = TableEditor(
-                    self.data['model_classlist_today'],
-                    filter=self.data['classes'], title='调整课表',
-                    savepath='',
-                    on_save=_save_today_classlist,
-                    default_simple=True, show_size=show_size,
-                    row_ops=True)                       # ← 允许加/删行
-        self.wn_classlist.finished.connect(
-            lambda _=0, d=self.wn_classlist: d.deleteLater())
-        self.wn_classlist.setModal(False)
-        self.wn_classlist.finished.connect(self._after_classlist_edit)
-        self.wn_classlist.show()
-        self.wn_classlist.raise_()
+        if len(selected_index):
+            dlg = TableEditor(
+                self.data['model_classlist_today'],
+                selected_index=selected_index,
+                filter=self.data['classes'], title='调整课表',
+                savepath='',
+                on_save=_save_today_classlist,
+                show_size=show_size, default_simple=True,
+                row_ops=True)                       # ← 允许加/删行
+        else:
+            dlg = TableEditor(
+                self.data['model_classlist_today'],
+                filter=self.data['classes'], title='调整课表',
+                savepath='',
+                on_save=_save_today_classlist,
+                default_simple=True, show_size=show_size,
+                row_ops=True)                       # ← 允许加/删行
+
+        self.track_dialog('wn_classlist', dlg)
+        dlg.finished.connect(self._after_classlist_edit)
+        dlg.show()
+        dlg.raise_()
 
     def _after_classlist_edit(self, _result=0):
         self.data.classlist_chain.play(self)
@@ -587,13 +762,15 @@ class Main(wn_Main, QMainWindow):
     def openWn_Onduty(self, stu: QModelIndex|None = None):
         if stu is None:
             return
+        if self.reuse_dialog('wn_Onduty'):
+            return
         data = stu.data()
         self.onduty_tv.clearSelection()
 
         content_delegate = lambda names: OndutyContentDelegate(names, get_onduty_jobs())
 
         if data == '暂无值日信息':
-            self.wn_Onduty = TableEditor(
+            dlg = TableEditor(
                 self.data['onduty_model'],
                 filter=self.data['stu_model']['name'], title='调整值日',
                 savepath='',
@@ -617,7 +794,7 @@ class Main(wn_Main, QMainWindow):
             else:
                 selected_index = None
 
-            self.wn_Onduty = TableEditor(
+            dlg = TableEditor(
                 self.data['onduty_model'],
                 selected_index=selected_index,
                 filter=self.data['stu_model']['name'], title='调整值日',
@@ -628,12 +805,10 @@ class Main(wn_Main, QMainWindow):
                 col_min_width=220,
                 on_save=_save_onduty_from_editor)
 
-        self.wn_Onduty.finished.connect(
-            lambda _=0, d=self.wn_Onduty: d.deleteLater())
-        self.wn_Onduty.setModal(False)
-        self.wn_Onduty.finished.connect(self._after_onduty_edit)
-        self.wn_Onduty.show()
-        self.wn_Onduty.raise_()
+        self.track_dialog('wn_Onduty', dlg)
+        dlg.finished.connect(self._after_onduty_edit)
+        dlg.show()
+        dlg.raise_()
 
     def _after_onduty_edit(self, _result=0):
         self.data.onduty_chain.load()
