@@ -10,11 +10,15 @@
 - 三种消失方式（每条独立）：自动收起 / 必须勾掉 / 隔一会儿再弹
 """
 
-from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QRect, Qt,
+    QTimer, Signal,
+)
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
-    QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
+    QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
 from core.reminder import (
@@ -28,6 +32,8 @@ HEADER_H = 62
 FOOTER_H = 60
 MAX_ROWS_VISIBLE = 5
 ROW_SECONDS = 1
+ANIM_ROW_MS = 200          # 勾掉一行：高度收起 + 淡出
+ANIM_CLOSE_MS = 170        # 最后一条处理完：整张卡片淡出
 
 
 def _pt(value: float) -> str:
@@ -64,6 +70,8 @@ class _Row(QFrame):
         self._unconfirmed = item.get('unconfirmed')
         self._hidden_until = None
         self._nagged = False
+        self._removing = False
+        self._anim = None
         pal = _palette()
 
         self.setObjectName('reminderRow')
@@ -131,6 +139,38 @@ class _Row(QFrame):
         if checked:
             self._timer.stop()
             self._on_done(self.key)
+
+    # ---------- 勾掉 / 超时的收起动画 ----------
+    def start_removal(self, finished):
+        """高度收到 0 + 淡出，动画结束再通知上层移除。"""
+        if self._removing:
+            return
+        self._removing = True
+        self._timer.stop()
+        self.check.setEnabled(False)
+
+        start_height = self.height() or self.sizeHint().height()
+
+        shrink = QPropertyAnimation(self, b'maximumHeight', self)
+        shrink.setDuration(ANIM_ROW_MS)
+        shrink.setStartValue(start_height)
+        shrink.setEndValue(0)
+        shrink.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        effect = QGraphicsOpacityEffect(self)
+        effect.setOpacity(1.0)
+        self.setGraphicsEffect(effect)
+        fade = QPropertyAnimation(effect, b'opacity', self)
+        fade.setDuration(max(1, int(ANIM_ROW_MS * 0.75)))
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+
+        group = QParallelAnimationGroup(self)
+        group.addAnimation(shrink)
+        group.addAnimation(fade)
+        group.finished.connect(finished)
+        self._anim = group
+        group.start()
 
     def _on_tick(self):
         if self._hidden_until is not None:
@@ -236,6 +276,8 @@ class ReminderCard(QWidget):
 
         self._rows = {}
         self._avoid = None
+        self._closing = False
+        self._close_anim = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(SHADOW, SHADOW, SHADOW, SHADOW)
@@ -322,6 +364,7 @@ class ReminderCard(QWidget):
             self._rows_box.insertWidget(self._rows_box.count() - 1, row)
             added = True
         if added:
+            self._cancel_close()
             self.apply_style()
             self._retitle()
             self._resize_card()
@@ -330,8 +373,7 @@ class ReminderCard(QWidget):
 
     def dismiss_all(self):
         for key in list(self._rows):
-            self._take(key)
-        self._after_change()
+            self._remove(key)
 
     def row_count(self) -> int:
         return len(self._rows)
@@ -391,14 +433,18 @@ class ReminderCard(QWidget):
 
     # ---------- 内部 ----------
     def _remove(self, key, nagged=True):
-        self._take(key)
-        self._after_change()
+        """启动一行的收起动画；动画结束再真正删掉并决定是否关窗。"""
+        row = self._rows.get(key)
+        if row is None or row._removing:
+            return
+        row.start_removal(lambda: self._finish_remove(key))
 
-    def _take(self, key):
+    def _finish_remove(self, key):
         row = self._rows.pop(key, None)
         if row is not None:
             row.setParent(None)
             row.deleteLater()
+        self._after_change()
 
     def _after_change(self):
         if self._rows:
@@ -406,8 +452,36 @@ class ReminderCard(QWidget):
             self._resize_card()
             self._place()
             return
+        self._animate_close()
+
+    def _animate_close(self):
+        """最后一条处理完：整张卡片淡出再隐藏，不要"啪"地消失。"""
+        if self._closing:
+            return
+        self._closing = True
+        anim = QPropertyAnimation(self, b'windowOpacity', self)
+        anim.setDuration(ANIM_CLOSE_MS)
+        anim.setStartValue(self.windowOpacity() or 1.0)
+        anim.setEndValue(0.0)
+        anim.finished.connect(self._finish_close)
+        self._close_anim = anim
+        anim.start()
+
+    def _finish_close(self):
         self.hide()
+        self.setWindowOpacity(1.0)          # 下次显示要恢复不透明
+        self._closing = False
         self.cleared.emit()
+
+    def _cancel_close(self):
+        if not self._closing:
+            return
+        try:
+            self._close_anim.stop()
+        except Exception:                   # noqa: BLE001
+            pass
+        self.setWindowOpacity(1.0)
+        self._closing = False
 
     def _retitle(self):
         count = len(self._rows)

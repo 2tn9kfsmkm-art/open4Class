@@ -246,7 +246,10 @@ def due_between(reminder, start: datetime, end: datetime,
 
 - 窗口属性：`Qt.Tool | FramelessWindowHint | WindowStaysOnTopHint`，不进任务栏、不抢焦点
 - `auto` 模式的条目显示剩余秒数，到 0 自动移除；`confirm` 模式不显示倒计时
-- 清单空了自动关闭
+- **移除有动画**：勾掉/超时的那一行 200ms 内高度收到 0 + 淡出，然后才真正删除；
+  还有其它条目时卡片保留并重新排布
+- 最后一条处理完：整张卡片 170ms 淡出后再隐藏（不是"啪"地消失）
+- 清单空了才关窗；动画期间新提醒到达会取消淡出
 - 「全部完成」= 把所有条目都当已勾（不写任何记录）
 
 ### 5.3 托盘气泡与提示音

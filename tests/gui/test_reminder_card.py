@@ -1,4 +1,4 @@
-"""右下角提醒卡片：多条合成一个清单、勾掉即移除、清空自动关。"""
+"""右下角提醒卡片：多条合成一个清单、勾掉带动画移出、清空淡出关闭。"""
 
 import pytest
 
@@ -43,33 +43,38 @@ class TestAddAndCheck:
         card.add_items([entry('a', '擦黑板')])
         assert card.row_count() == 1
 
-    def test_check_removes_row(self, card):
+    def test_check_removes_row_after_animation(self, card, qtbot):
         card.add_items([entry('a', '擦黑板'), entry('b', '交作业')])
         card._rows['a'].check.setChecked(True)
-        assert card.row_count() == 1
+        # 动画进行中：行还在（不"啪"地消失）
+        assert card.row_count() == 2
+        qtbot.waitUntil(lambda: card.row_count() == 1, timeout=2000)
         assert card.keys() == ['b']
 
-    def test_last_check_hides_and_signals(self, card, qtbot):
+    def test_last_check_keeps_window_then_hides(self, card, qtbot):
         card.add_items([entry('a', '擦黑板')])
-        with qtbot.waitSignal(card.cleared, timeout=1000):
-            card._rows['a'].check.setChecked(True)
-        assert card.row_count() == 0
+        card._rows['a'].check.setChecked(True)
+        # 关窗也是渐隐：勾掉瞬间窗口仍然可见
+        assert card.row_count() == 1
+        assert card.isVisible()
+        with qtbot.waitSignal(card.cleared, timeout=2000):
+            qtbot.waitUntil(lambda: card.row_count() == 0, timeout=2000)
         assert not card.isVisible()
 
-    def test_dismiss_all(self, card):
+    def test_dismiss_all(self, card, qtbot):
         card.add_items([entry('a', '擦黑板'), entry('b', '交作业')])
         card.dismiss_all()
-        assert card.row_count() == 0
+        qtbot.waitUntil(lambda: card.row_count() == 0, timeout=2000)
 
 
 class TestAutoMode:
-    def test_auto_mode_counts_down_and_disappears(self, card):
+    def test_auto_mode_counts_down_and_disappears(self, card, qtbot):
         card.add_items([entry('a', '擦黑板', mode=R.MODE_AUTO, seconds=3)])
         row = card._rows['a']
         assert '3' in row.state_l.text()
         for _ in range(3):
             row._on_tick()
-        assert card.row_count() == 0
+        qtbot.waitUntil(lambda: card.row_count() == 0, timeout=2000)
 
     def test_confirm_keep_does_not_count_down(self, card):
         card.add_items([entry('a', '擦黑板', mode=R.MODE_CONFIRM,
@@ -80,13 +85,13 @@ class TestAutoMode:
         assert card.row_count() == 1
         assert row.state_l.text() == '待完成'
 
-    def test_confirm_drop_disappears(self, card):
+    def test_confirm_drop_disappears(self, card, qtbot):
         card.add_items([entry('a', '擦黑板', mode=R.MODE_CONFIRM,
                               unconfirmed=R.UNCONFIRMED_DROP, seconds=2)])
         row = card._rows['a']
         for _ in range(2):
             row._on_tick()
-        assert card.row_count() == 0
+        qtbot.waitUntil(lambda: card.row_count() == 0, timeout=2000)
 
 
 class TestRepeatMode:
@@ -99,7 +104,6 @@ class TestRepeatMode:
             row._on_tick()
         assert card.row_count() == 1          # 行还在，只是暂时藏起来
         assert not row.isVisible()
-        # 直接触发“再冒出来”的回调，省得等 1 分钟
         with qtbot.waitSignal(card.nagged, timeout=1000):
             row._resurface()
         assert row.isVisible()
@@ -130,6 +134,7 @@ class TestLooks:
     def test_item_title_follows_theme_color(self, qtbot):
         from ui import tokens
         original = tokens.COLORS['primary']
+        card = None
         try:
             tokens.set_primary('#1F6FEB')
             card = ReminderCard()
@@ -139,4 +144,5 @@ class TestLooks:
             assert '#1f6feb' in sheet
         finally:
             tokens.set_primary(original)
-            card.deleteLater()
+            if card is not None:
+                card.deleteLater()
