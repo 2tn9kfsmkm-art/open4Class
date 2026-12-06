@@ -28,7 +28,7 @@ from datetime import datetime
 from PySide6.QtCore import QFileInfo, QModelIndex, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -149,6 +149,30 @@ def _paint_primary_bg(widget):
         f'QWidget#{name} {{ background: {COLORS["primary"]}; }}')
 
 
+def _expand_cards(box: QVBoxLayout):
+    """卡片插入布局后再按真实 sizeHint 抬高最小高度。
+
+    新建 QLabel 在加入可见窗口前 fontMetrics 还没有套上 QSS 字号，
+    此时算出来的最小高度偏小；等插入布局、polish 之后补一次，
+    否则内容多时 QVBox 会把每张卡压到偏小高度，文字重叠。
+    """
+    for index in range(max(0, box.count() - 1)):
+        item = box.itemAt(index)
+        widget = item.widget() if item is not None else None
+        if widget is None:
+            continue
+        widget.ensurePolished()
+        widget.setMinimumHeight(
+            max(widget.minimumHeight(), widget.sizeHint().height()))
+
+
+def _fit_scroll_content(box: QVBoxLayout):
+    """让滚动内容的 widget 至少和布局需求一样高，QScrollArea 才不会压缩子项。"""
+    body = box.parentWidget()
+    if body is not None:
+        body.setMinimumHeight(box.sizeHint().height())
+
+
 def _panel(title: str, sub: str = '', scroll: bool = True) -> tuple[QFrame, QVBoxLayout]:
     """面板：头部标题 + 独立内容区；内容过高时可滚动。"""
     frame = QFrame()
@@ -173,6 +197,8 @@ def _panel(title: str, sub: str = '', scroll: bool = True) -> tuple[QFrame, QVBo
     body_box = QVBoxLayout(body)
     body_box.setContentsMargins(0, 0, 0, 0)
     body_box.setSpacing(8)
+    # 让滚动内容按自身最小尺寸撑开，否则 QScrollArea 会把行压扁、文字叠在一起
+    body_box.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
     body_box.addStretch(1)
 
     if scroll:
@@ -278,9 +304,21 @@ class MainV2(QWidget):
             return
         self._responsive_key = key
 
-        # 侧栏给内容一个可靠下限，但不再把宽度锁死；超出的空间仍按比例分配。
-        self.schedule_wrap.setMinimumWidth(max(150, min(280, round(width * 0.13))))
-        self.sidebar.setMinimumWidth(max(190, min(340, round(width * 0.19))))
+        # 左右两栏的最小宽度按“文字实际宽度”算，避免高分屏下班级名/课表被截断。
+        cfg = load_user_settings()
+        school = cfg.get('school_name', '')
+        klass = cfg.get('class_full_name', '')
+        self.school_lbl.ensurePolished()
+        self.class_lbl.ensurePolished()
+        fm_school = self.school_lbl.fontMetrics()
+        fm_class = self.class_lbl.fontMetrics()
+        right_need = max(fm_school.horizontalAdvance(school),
+                         fm_class.horizontalAdvance(klass)) + 72
+        # 1024 宽时也给侧栏留够班级名的宽度，避免 “高三（8…” 被省略。
+        right_min = max(236, min(460, right_need))
+        left_min = max(170, min(320, round(width * 0.13)))
+        self.schedule_wrap.setMinimumWidth(left_min)
+        self.sidebar.setMinimumWidth(right_min)
 
         # 顶栏高度由真实字体尺寸决定，避免高 DPI 下 96px 装不下两行内容。
         text_h = max(lbl.sizeHint().height() for lbl in (
@@ -328,6 +366,8 @@ class MainV2(QWidget):
         self._schedule_box = QVBoxLayout(inner)
         self._schedule_box.setContentsMargins(12, 10, 12, 14)
         self._schedule_box.setSpacing(8)
+        self._schedule_box.setSizeConstraint(
+            QLayout.SizeConstraint.SetMinAndMaxSize)
         self._schedule_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
@@ -400,6 +440,8 @@ class MainV2(QWidget):
         self._msg_box = QVBoxLayout(inner)
         self._msg_box.setContentsMargins(0, 0, 0, 0)
         self._msg_box.setSpacing(10)
+        self._msg_box.setSizeConstraint(
+            QLayout.SizeConstraint.SetMinAndMaxSize)
         self._msg_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
@@ -628,7 +670,8 @@ class MainV2(QWidget):
             frame = QFrame()
             frame.setObjectName('v2Period')
             frame.setFrameShape(QFrame.Shape.NoFrame)
-            frame.setFixedHeight(self._px(76))
+            frame.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                QSizePolicy.Policy.Fixed)
             is_current = current_slot == i + 1
             frame.setProperty('current', 'true' if is_current else 'false')
             frame.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -644,7 +687,7 @@ class MainV2(QWidget):
                     ' border-radius: 10px; }')
             v = QVBoxLayout(frame)
             v.setContentsMargins(12, 6, 12, 6)
-            v.setSpacing(0)
+            v.setSpacing(2)
 
             idx = QLabel(f'第 {i + 1} 节')
             idx.setObjectName('v2PeriodIdx')
@@ -659,15 +702,21 @@ class MainV2(QWidget):
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 lbl.setStyleSheet(f'color: {color}; background: transparent;')
                 v.addWidget(lbl)
-            frame.setFixedHeight(max(
-                self._px(76),
-                sum(lbl.sizeHint().height() for lbl in (idx, name, t)) + 12))
+            # 用 fontMetrics 直接算行高：sizeHint 在 QSS 字体尚未 polish 时会偏小，
+            # 高分屏上就会三行字叠在一起。
+            for lbl in (idx, name, t):
+                lbl.ensurePolished()
+            frame.setMinimumHeight(
+                sum(lbl.fontMetrics().height() for lbl in (idx, name, t))
+                + 2 * v.spacing() + 12)
             frame.setToolTip('双击调整这一天的课表')
 
             # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
             frame.mouseDoubleClickEvent = (
                 lambda event, slot=i: self._edit_classlist(slot))
             self._schedule_box.insertWidget(self._schedule_box.count() - 1, frame)
+        _expand_cards(self._schedule_box)
+        _fit_scroll_content(self._schedule_box)
 
     def _edit_classlist(self, slot: int):
         view = self.main.classlist_tv
@@ -705,9 +754,10 @@ class MainV2(QWidget):
             row = QFrame()
             row.setObjectName('v2DutyRow')
             row.setFrameShape(QFrame.Shape.NoFrame)
-            row.setFixedHeight(self._px(56))
+            row.setSizePolicy(QSizePolicy.Policy.Expanding,
+                              QSizePolicy.Policy.Fixed)
             h = QHBoxLayout(row)
-            h.setContentsMargins(12, 8, 12, 8)
+            h.setContentsMargins(12, 6, 12, 6)
             h.setSpacing(12)
             jl = QLabel(job or '·')
             jl.setObjectName('v2Job')
@@ -716,8 +766,6 @@ class MainV2(QWidget):
             nl.setObjectName('v2DutyNames')
             for lbl in (jl, nl):
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            row.setFixedHeight(max(
-                self._px(48), max(jl.sizeHint().height(), nl.sizeHint().height()) + 14))
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.setToolTip('双击调整值日生')
             row.mouseDoubleClickEvent = (
@@ -725,7 +773,13 @@ class MainV2(QWidget):
             self._duty_rows.append(text)
             h.addWidget(jl, 0)
             h.addWidget(nl, 1)
+            for lbl in (jl, nl):
+                lbl.ensurePolished()
+            row.setMinimumHeight(
+                max(jl.fontMetrics().height(), nl.fontMetrics().height()) + 12)
             self._duty_box.insertWidget(self._duty_box.count() - 1, row)
+        _expand_cards(self._duty_box)
+        _fit_scroll_content(self._duty_box)
 
     def _edit_onduty(self, row: int):
         view = self.main.onduty_tv
@@ -777,6 +831,7 @@ class MainV2(QWidget):
             tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
             gh.addWidget(tile, i // columns, i % columns)
         self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
+        _fit_scroll_content(self._app_box)
 
     def _launch_app(self, name: str):
         tv = getattr(self.main, 'applink_tv', None)
@@ -844,9 +899,10 @@ class MainV2(QWidget):
         except Exception:                        # noqa: BLE001
             pass
         text = _strip_html(html)
-        if text == getattr(self, '_msg_sig', None):
+        sig = (text, self.width(), self.height())
+        if sig == getattr(self, '_msg_sig', None):
             return
-        self._msg_sig = text
+        self._msg_sig = sig
 
         while self._msg_box.count() > 1:
             item = self._msg_box.takeAt(0)
@@ -879,6 +935,7 @@ class MainV2(QWidget):
             card.mouseDoubleClickEvent = (
                 lambda event: self.main.openWn_Message())
             self._msg_box.insertWidget(self._msg_box.count() - 1, card)
+        _fit_scroll_content(self._msg_box)
 
     # ---- 校徽
     def _refresh_logo(self, force: bool = False):

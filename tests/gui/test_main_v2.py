@@ -98,6 +98,9 @@ class TestEditors:
         assert 'background' in card.styleSheet()
         labels = card.findChildren(QLabel)
         assert labels
+        # 卡片高度必须容得下三行真实字高，不能叠字
+        need = sum(lbl.fontMetrics().height() for lbl in labels) + 12
+        assert card.height() >= need
         colors = ' '.join(lbl.styleSheet() for lbl in labels)
         assert '#FFFFFF' in colors.upper()
         # 侧栏底色必须是「只命中容器」的规则，不能是不带选择器的内联样式
