@@ -111,9 +111,10 @@
     background: linear-gradient(90deg, var(--primary), #C22B33);
   }
 
+  /* 右上：与右栏同为侧栏，主题色底 + 白字 */
   .top-right {
-    background: var(--card);
-    border-bottom: 1px solid var(--line);
+    background: var(--primary);
+    color: #fff;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -121,9 +122,9 @@
     gap: 6px;
   }
 
-  .school { font-size: 19px; color: var(--ink-2); }
-  .klass  { font-size: 28px; font-weight: 700; }
-  .date   { font-size: 20px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .school { font-size: 19px; color: #fff; opacity: .82; }
+  .klass  { font-size: 28px; font-weight: 700; color: #fff; }
+  .date   { font-size: 20px; color: #fff; opacity: .75; font-variant-numeric: tabular-nums; }
 
   /* ---------------- 左：课表 ---------------- */
   .schedule {
