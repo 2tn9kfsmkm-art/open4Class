@@ -36,6 +36,14 @@ class TrayIcon(QSystemTrayIcon):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._on_show_main()
 
+    def notify(self, title: str, text: str, msecs: int = 6000):
+        """弹一条系统通知（待办提醒用）。托盘不可用时静默失败。"""
+        try:
+            self.showMessage(title, text,
+                             QSystemTrayIcon.MessageIcon.Information, msecs)
+        except Exception:                        # noqa: BLE001
+            pass
+
     @staticmethod
     def available() -> bool:
         return QSystemTrayIcon.isSystemTrayAvailable()

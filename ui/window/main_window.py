@@ -33,8 +33,10 @@ from ui.component.winutil import (
     force_foreground, foreground_covers_screen, is_shell_foreground,
 )
 from ui.window.mini_window import MiniController
+from ui.window.reminder_card import ReminderCard
 from ui.window.settings_window import SettingsDialog
 from services.loading import loadPool, wait_all
+from services.reminder_engine import ReminderEngine
 
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
@@ -165,6 +167,15 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
+
+        # 待办提醒：引擎每 5 秒扫一次，到点弹右下角卡片
+        self.reminder_card = None
+        self.reminder_engine = ReminderEngine(
+            settings_getter=load_user_settings,
+            save_settings=save_user_settings,
+            parent=self)
+        self.reminder_engine.due.connect(self._on_reminders_due)
+        self.reminder_engine.start()
 
         # 启动后静默查一次更新（每天最多一次；失败不打扰）
         self._update_checker = None
@@ -393,6 +404,12 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
     def quit_app(self):
         self._really_quit = True
+        try:
+            self.reminder_engine.stop()
+        except Exception:                       # noqa: BLE001
+            pass
+        if self.reminder_card is not None:
+            self.reminder_card.close()
         self.close()
 
     def updateClock(self):
@@ -570,9 +587,89 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 'classlist': self._reload_classlist,
                 'onduty':    self._reload_onduty,
                 'countdown': self._render_countdowns,   # 新增
+                'reminders': self._reload_reminders,
             }.get(k)
             if fn:
                 fn()
+
+    # ---------- 待办提醒 ----------
+    def _reload_reminders(self):
+        """设置里改完提醒：重读配置并重算今天的候选点。"""
+        try:
+            self.reminder_engine.reload()
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'重新加载失败: {e!r}')
+
+    def _on_reminders_due(self, items):
+        """引擎说「该响这些了」：弹卡片 + 托盘气泡 + 可选提示音。"""
+        if not items:
+            return
+        try:
+            if self.reminder_card is None:
+                self.reminder_card = ReminderCard()
+                self.reminder_card.cleared.connect(
+                    self._on_reminder_card_cleared)
+                self.reminder_card.nagged.connect(self._on_reminder_nagged)
+            self.reminder_card.set_avoid_rect(self._reminder_avoid_rect())
+            self.reminder_card.add_items(items)
+
+            titles = '、'.join(
+                str((entry.get('reminder') or {}).get('title') or '提醒')
+                for entry in items[:3])
+            if self.tray is not None:
+                self.tray.notify('现在要做', titles)
+            if self._reminder_sound_enabled(items):
+                self._play_reminder_sound()
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'弹出提醒失败: {e!r}')
+
+    def _on_reminder_card_cleared(self):
+        """卡片清空后丢掉引用，下次到点再新建（避免留着空窗口）。"""
+        if self.reminder_card is not None:
+            self.reminder_card.deleteLater()
+        self.reminder_card = None
+
+    def _on_reminder_nagged(self, item):
+        """「隔一会儿再提醒」到点，重新响一声。"""
+        if self._reminder_sound_enabled([{'reminder': item}]):
+            self._play_reminder_sound()
+
+    def _reminder_sound_enabled(self, items) -> bool:
+        """单条设置优先：True 强制响，False 强制静音，None 跟随全局。"""
+        try:
+            global_on = bool(load_user_settings().get('reminder_sound'))
+        except Exception:                       # noqa: BLE001
+            global_on = False
+        forced = [((entry.get('reminder') or {}).get('sound'))
+                  for entry in items or []]
+        if any(flag is True for flag in forced):
+            return True
+        if forced and all(flag is False for flag in forced):
+            return False
+        return global_on
+
+    @staticmethod
+    def _play_reminder_sound():
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:                       # noqa: BLE001
+            pass
+
+    def _reminder_avoid_rect(self):
+        """悬浮层此刻占的位置（右下角小方块 / 顶部条），卡片要避开。"""
+        try:
+            mini = self.mini
+            rects = [widget.frameGeometry() for widget in (mini.chip, mini.bar)
+                     if widget.isVisible()]
+            if not rects:
+                return None
+            rect = rects[0]
+            for extra in rects[1:]:
+                rect = rect.united(extra)
+            return rect
+        except Exception:                       # noqa: BLE001
+            return None
 
     def _reload_general(self):
         cfg = load_user_settings()
