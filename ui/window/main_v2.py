@@ -39,11 +39,25 @@ MAX_COUNTDOWNS_SHOWN = 3
 
 # ---------------------------------------------------------------- 小工具
 def _strip_html(html: str) -> str:
-    text = re.sub(r'<(br\s*/?)[^>]*>', '\n', html or '', flags=re.I)
-    text = re.sub(r'</(p|div|h[1-6]|li)[^>]*>', '\n\n', text, flags=re.I)
+    """把 QTextDocument 存下来的 HTML 转成纯文本。
+
+    注意要整块丢掉 <head>（里面有 <title> 和 <style>，标题往往是编辑器
+    自动生成的代码片段）、<script>、注释，否则卡片上会显示 CSS/JS 源码。
+    """
+    text = html or ''
+    text = re.sub(r'<head[\s\S]*?</head>', '', text, flags=re.I)
+    text = re.sub(r'<(script|style)[\s\S]*?</\1>', '', text, flags=re.I)
+    text = re.sub(r'<!--[\s\S]*?-->', '', text)
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.I)
+    text = re.sub(r'</(p|div|h[1-6]|li|tr)>', '\n\n', text, flags=re.I)
     text = re.sub(r'<[^>]+>', '', text)
-    text = (text.replace('&nbsp;', ' ').replace('&amp;', '&')
-                .replace('&lt;', '<').replace('&gt;', '>'))
+    text = (text.replace('&nbsp;', ' ').replace('&lt;', '<')
+                .replace('&gt;', '>').replace('&quot;', '"')
+                .replace('&#160;', ' ').replace('&amp;', '&'))
+    # 去掉残留的 CSS 规则行（形如 "p, li { white-space: pre-wrap; }"）
+    lines = [ln for ln in text.splitlines()
+             if not re.match(r'^\s*[\w\s,.#:\[\]="-]+\{[^}]*\}\s*$', ln)]
+    text = '\n'.join(lines)
     return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
@@ -96,12 +110,19 @@ class _IconTile(QPushButton):
         self.setStyleSheet('text-align: center;')
 
 
+def _clear_bg(widget):
+    """把容器背景设为透明（QSS 里写 transparent 有时不生效）。"""
+    widget.setAutoFillBackground(False)
+    widget.setStyleSheet('background: transparent;')
+
+
 def _panel(title: str, sub: str = '') -> tuple[QFrame, QVBoxLayout]:
+    """面板：头部标题 + 内容区（内容区布局可安全清空）。"""
     frame = QFrame()
     frame.setObjectName('v2Panel')
     box = QVBoxLayout(frame)
-    box.setContentsMargins(24, 18, 24, 18)
-    box.setSpacing(12)
+    box.setContentsMargins(24, 16, 24, 16)
+    box.setSpacing(10)
 
     head = QHBoxLayout()
     lbl = QLabel(title)
@@ -113,7 +134,15 @@ def _panel(title: str, sub: str = '') -> tuple[QFrame, QVBoxLayout]:
         s.setObjectName('v2PanelSub')
         head.addWidget(s)
     box.addLayout(head)
-    return frame, box
+
+    body = QWidget()
+    body.setObjectName('v2PanelBody')
+    body_box = QVBoxLayout(body)
+    body_box.setContentsMargins(0, 0, 0, 0)
+    body_box.setSpacing(8)
+    body_box.addStretch(1)
+    box.addWidget(body, 1)
+    return frame, body_box
 
 
 # ---------------------------------------------------------------- 主体
@@ -124,6 +153,7 @@ class MainV2(QWidget):
         super().__init__(main)
         self.main = main
         self.setObjectName('v2Root')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._built = False
         self._signature = None
 
@@ -187,6 +217,9 @@ class MainV2(QWidget):
     def _build_schedule(self, grid: QGridLayout):
         wrap = QWidget()
         wrap.setObjectName('v2Schedule')
+        wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        from ui.tokens import COLORS
+        wrap.setStyleSheet(f'background: {COLORS["primary"]};')
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
@@ -210,11 +243,13 @@ class MainV2(QWidget):
         self._schedule_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
+        _clear_bg(scroll.viewport())
+        _clear_bg(inner)
 
         from ui.component.touch import enable_touch_scroll
         enable_touch_scroll(scroll)
 
-        grid.addWidget(wrap, 1, 0)
+        grid.addWidget(wrap, 0, 0, 2, 1)
 
     # ------------------------------------------------ 布局：中左
     def _build_middle(self, grid: QGridLayout):
@@ -225,11 +260,13 @@ class MainV2(QWidget):
 
         # 值日
         duty_frame, duty_box = _panel('值日生')
+        duty_box.addStretch(1)
         self._duty_box = duty_box
         box.addWidget(duty_frame, 34)
 
         # 应用
         app_frame, app_box = _panel('应用', '双击图标即可启动')
+        app_box.addStretch(1)
         self._app_box = app_box
         box.addWidget(app_frame, 44)
 
@@ -250,6 +287,7 @@ class MainV2(QWidget):
     def _build_messages(self, grid: QGridLayout):
         wrap = QWidget()
         wrap.setObjectName('v2Messages')
+        wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         box = QVBoxLayout(wrap)
         box.setContentsMargins(24, 18, 24, 18)
         box.setSpacing(12)
@@ -276,6 +314,8 @@ class MainV2(QWidget):
         self._msg_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
+        _clear_bg(scroll.viewport())
+        _clear_bg(inner)
 
         from ui.component.touch import enable_touch_scroll
         enable_touch_scroll(scroll)
@@ -286,6 +326,9 @@ class MainV2(QWidget):
     def _build_sidebar(self, grid: QGridLayout):
         side = QWidget()
         side.setObjectName('v2Sidebar')
+        side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        from ui.tokens import COLORS
+        side.setStyleSheet(f'background: {COLORS["primary"]};')
         box = QVBoxLayout(side)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
@@ -293,6 +336,7 @@ class MainV2(QWidget):
         # 学校 / 班级（顶部一行，与右栏连成一体）
         head = QWidget()
         head.setFixedHeight(self._px(96))
+        _clear_bg(head)
         hbox = QVBoxLayout(head)
         hbox.setContentsMargins(24, 14, 24, 14)
         hbox.setSpacing(2)
@@ -458,11 +502,13 @@ class MainV2(QWidget):
                 continue
             frame = QFrame()
             frame.setObjectName('v2Period')
+            frame.setFrameShape(QFrame.Shape.NoFrame)
+            frame.setFixedHeight(self._px(76))
             frame.setProperty('current', 'true' if (current_slot == i + 1) else 'false')
             frame.setCursor(Qt.CursorShape.PointingHandCursor)
             v = QVBoxLayout(frame)
-            v.setContentsMargins(12, 8, 12, 8)
-            v.setSpacing(2)
+            v.setContentsMargins(12, 6, 12, 6)
+            v.setSpacing(0)
 
             idx = QLabel(f'第 {i + 1} 节')
             idx.setObjectName('v2PeriodIdx')
@@ -487,8 +533,9 @@ class MainV2(QWidget):
             return
         rows = [r for r in rows if r and r != '暂无值日信息']
 
+        # 保留末尾弹簧：count-1 之前的都是内容
         while self._duty_box.count() > 1:
-            item = self._duty_box.takeAt(1)
+            item = self._duty_box.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
@@ -498,6 +545,8 @@ class MainV2(QWidget):
             job, names = (parts[-1], ' '.join(parts[:-1])) if len(parts) > 1 else ('', text)
             row = QFrame()
             row.setObjectName('v2DutyRow')
+            row.setFrameShape(QFrame.Shape.NoFrame)
+            row.setFixedHeight(self._px(56))
             h = QHBoxLayout(row)
             h.setContentsMargins(12, 8, 12, 8)
             h.setSpacing(12)
@@ -508,7 +557,7 @@ class MainV2(QWidget):
             nl.setObjectName('v2DutyNames')
             h.addWidget(jl, 0)
             h.addWidget(nl, 1)
-            self._duty_box.addWidget(row)
+            self._duty_box.insertWidget(self._duty_box.count() - 1, row)
 
     # ---- 应用
     def _refresh_apps(self):
@@ -524,12 +573,13 @@ class MainV2(QWidget):
         self._app_sig = names
 
         while self._app_box.count() > 1:
-            item = self._app_box.takeAt(1)
+            item = self._app_box.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
 
         grid_holder = QWidget()
+        grid_holder.setObjectName('v2AppGrid')
         gh = QGridLayout(grid_holder)
         gh.setContentsMargins(0, 0, 0, 0)
         gh.setSpacing(4)
@@ -537,7 +587,7 @@ class MainV2(QWidget):
             tile = _IconTile(name, path, i)
             tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
             gh.addWidget(tile, i // 4, i % 4)
-        self._app_box.addWidget(grid_holder)
+        self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
 
     def _launch_app(self, name: str):
         tv = getattr(self.main, 'applink_tv', None)
@@ -574,6 +624,7 @@ class MainV2(QWidget):
             except Exception:                    # noqa: BLE001
                 days = '—'
             box = QWidget()
+            box.setObjectName('v2CdBox')
             v = QVBoxLayout(box)
             v.setContentsMargins(0, 0, 0, 0)
             v.setSpacing(0)
@@ -677,11 +728,17 @@ def install_v2_layout(main):
                 v2.setGeometry(obj.rect())
             return False
 
-    # 旧界面的直接子控件全部隐藏
-    for child in central.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+    # 旧界面的所有子控件递归隐藏（表格常被包在中间容器里，只隐藏直接子控件会漏）
+    for child in central.findChildren(QWidget):
         child.hide()
 
     v2 = MainV2(main)
+    try:
+        from config import QSS_DIR
+        from tools.qss2qt import setQss
+        setQss(QSS_DIR + 'v2_main.qss', v2)
+    except Exception as e:                       # noqa: BLE001
+        print(f'[v2] 样式应用失败: {e!r}')
     v2.setParent(central)
     v2.setGeometry(central.rect())
     v2.show()

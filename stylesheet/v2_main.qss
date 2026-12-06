@@ -171,3 +171,16 @@ QLabel#v2MsgFoot {
     font-size: @font-body;
     color: @neutral-500;
 }
+
+/* 滚动区内部与倒计时容器：透明，避免出现白底方块 */
+QWidget#v2MsgInner, QWidget#v2ScheduleInner, QWidget#v2CdBox,
+QWidget#v2AppGrid { background: transparent; }
+
+/* 左栏文字统一白色；容器一律透明，避免出现白底方块 */
+QWidget#v2Schedule QLabel { color: @white; }
+QWidget#v2Sidebar QWidget { background: transparent; }
+QWidget#v2ScheduleInner, QWidget#v2ScheduleInner > QWidget { background: transparent; }
+QWidget#v2MsgInner, QWidget#v2MsgInner > QWidget { background: transparent; }
+QScrollArea#v2ScheduleScroll, QScrollArea#v2MsgScroll,
+QScrollArea#v2ScheduleScroll > QWidget > QWidget,
+QScrollArea#v2MsgScroll > QWidget > QWidget { background: transparent; border: none; }
