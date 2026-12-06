@@ -1,0 +1,316 @@
+"""v2 主界面的回归测试。
+
+覆盖四类真机问题：
+1. 课表/值日卡片双击必须能打开编辑器（旧代码传空索引直接 return）；
+2. 主题色、校徽保存后必须在当前进程立即生效；
+3. 开始菜单必须贴着可见的 v2 侧栏，而不是隐藏的旧侧栏 (0,0)；
+4. 小屏 / 1080p / 4K 都要能把内容放下，应用网格按宽度改列数。
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from pandas import DataFrame
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QLabel, QTableView, QWidget
+
+from tools.PandasQModel import PandasQItemModel
+from ui.window.main_v2 import MainV2
+
+
+class FakeMain(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.data = {
+            'model_classlist_today': PandasQItemModel(
+                data=DataFrame({'周日': ['语文', '数学', '']})),
+            'model_onduty_today': PandasQItemModel(
+                data=DataFrame({'2026-12-06': ['袁紫凝 扫', '张宜芃 排']})),
+            'applications': PandasQItemModel(
+                data=DataFrame({'软件链接': ['U盘', 'WPS', '希沃白板', '浏览器'],
+                                '路径': ['', '', '', '']})),
+            'message_html': '<p>通知一</p><p>通知二</p>',
+        }
+        self.classlist_tv = QTableView(self)
+        self.classlist_tv.setModel(self.data['model_classlist_today'])
+        self.onduty_tv = QTableView(self)
+        self.onduty_tv.setModel(self.data['model_onduty_today'])
+        self.opened = []
+
+    def _today_lesson_times(self):
+        return [('08:00', '08:40'), ('08:50', '09:30')]
+
+    def _today_courses(self):
+        return ['语文', '数学', '']
+
+    def openWn_classlist(self, index=None):
+        self.opened.append(('classlist', index.data() if index is not None else None))
+
+    def openWn_Onduty(self, index=None):
+        self.opened.append(('onduty', index.data() if index is not None else None))
+
+    def open_settings(self):
+        self.opened.append(('settings', None))
+
+    def openWn_random(self):
+        self.opened.append(('random', None))
+
+    def openWn_Message(self):
+        self.opened.append(('message', None))
+
+    def open_start_menu(self):
+        self.opened.append(('start_menu', None))
+
+
+@pytest.fixture
+def v2(qtbot):
+    main = FakeMain()
+    main.resize(1600, 900)
+    qtbot.addWidget(main)
+    widget = MainV2(main)
+    widget.setParent(main)
+    widget.setGeometry(0, 0, 1600, 900)
+    widget.show()
+    main.show()
+    qtbot.waitExposed(widget)
+    widget.refresh()
+    yield widget
+    widget.close()
+
+
+class TestEditors:
+    def test_schedule_double_click_opens_with_index(self, v2):
+        card = v2._schedule_box.itemAt(0).widget()
+        assert card is not None
+        card.mouseDoubleClickEvent(None)          # 第一张 = 语文
+        assert v2.main.opened[-1] == ('classlist', '语文')
+
+    def test_duty_double_click_opens_with_index(self, v2):
+        row = v2._duty_box.itemAt(0).widget()
+        assert row is not None
+        row.mouseDoubleClickEvent(None)
+        assert v2.main.opened[-1] == ('onduty', '袁紫凝 扫')
+
+    def test_schedule_card_has_contrast(self, v2):
+        """回归：容器内联样式曾把卡片/文字打回默认色，白字白底看不见。"""
+        card = v2._schedule_box.itemAt(0).widget()
+        assert 'background' in card.styleSheet()
+        labels = card.findChildren(QLabel)
+        assert labels
+        colors = ' '.join(lbl.styleSheet() for lbl in labels)
+        assert '#FFFFFF' in colors.upper()
+        # 侧栏底色必须是「只命中容器」的规则，不能是不带选择器的内联样式
+        assert 'QWidget#v2Schedule' in v2.schedule_wrap.styleSheet()
+        assert 'QWidget#v2Sidebar' in v2.sidebar.styleSheet()
+
+    def test_schedule_click_after_model_replacement_uses_new_model(self, v2):
+        # 模拟编辑器保存后 chain.play 换了一个新 model
+        new_model = PandasQItemModel(data=DataFrame({'周日': ['物理', '化学']}))
+        v2.main.data['model_classlist_today'] = new_model
+        v2.main.classlist_tv.setModel(new_model)
+        v2._signature = None
+        v2.refresh()
+        card = v2._schedule_box.itemAt(0).widget()
+        card.mouseDoubleClickEvent(None)
+        assert v2.main.opened[-1] == ('classlist', '物理')
+
+
+class TestLiveSettings:
+    def test_theme_applies_in_process(self, v2):
+        from ui.tokens import set_primary, COLORS
+
+        set_primary('#1F6FEB')
+        try:
+            v2.apply_theme()
+            # 侧栏底色走 palette（不能给容器设内联 QSS，否则会盖掉子控件样式）
+            assert v2.sidebar.palette().window().color().name().upper() == '#1F6FEB'
+            assert v2.schedule_wrap.palette().window().color().name().upper() == '#1F6FEB'
+            assert '#1F6FEB' in v2.styleSheet().upper()
+        finally:
+            set_primary(COLORS['primary'])
+
+    def test_logo_reloads_in_process(self, v2, monkeypatch):
+        from pathlib import Path
+
+        logo = Path('.tmp-test-school-logo.png')
+        pix = QPixmap(80, 40)
+        pix.fill('#123456')
+        assert pix.save(str(logo), 'PNG')
+        try:
+            import ui.window.main_v2 as mod
+            monkeypatch.setattr(mod, 'school_logo_path', lambda: str(logo))
+            v2.refresh_logo()
+            assert v2._logo_key is not None
+            assert v2._logo_key[0] == str(logo)
+            assert not v2.logo_lbl.pixmap().isNull()
+        finally:
+            logo.unlink(missing_ok=True)
+
+    def test_school_and_class_text_refresh(self, v2, monkeypatch):
+        import ui.window.main_v2 as mod
+        monkeypatch.setattr(
+            mod, 'load_user_settings',
+            lambda: {'school_name': '测试中学', 'class_full_name': '高一（1）班'})
+        v2.apply_theme()
+        assert v2.school_lbl.text() == '测试中学'
+        assert v2.class_lbl.text() == '高一（1）班'
+
+
+class TestStartMenuAnchor:
+    def test_menu_uses_visible_v2_sidebar(self, monkeypatch):
+        from ui.window.main_window import Main
+
+        host = QWidget()
+        host.resize(1200, 800)
+        side = QWidget(host)
+        side.setGeometry(860, 0, 340, 800)
+        logo = QWidget(side)
+        logo.setGeometry(0, 700, 340, 80)
+        side.show()
+        host.show()
+
+        legacy = QWidget(host)                  # 旧侧栏：隐藏且几何为 0
+        legacy.setGeometry(0, 0, 0, 0)
+        legacy.hide()
+
+        shown = {}
+
+        class FakeMenu:
+            def __init__(self, **kwargs):
+                self.on_closed = None
+
+            def show_over(self, top_left, width, height):
+                shown['top_left'] = top_left
+                shown['width'] = width
+                shown['height'] = height
+
+        monkeypatch.setattr('ui.component.start_menu.StartMenu', FakeMenu)
+
+        fake = SimpleNamespace(
+            _menu_closed_at=0.0,
+            _start_menu=None,
+            _v2=SimpleNamespace(sidebar=side, logo_lbl=logo),
+            sidebar_wg=legacy,
+            icon_l=logo,
+            open_settings=lambda: None,
+            showMinimized=lambda: None,
+            quit_app=lambda: None,
+        )
+        Main.open_start_menu(fake)
+
+        assert shown['top_left'] == side.mapToGlobal(QPoint(0, 0))
+        assert shown['width'] == side.width()
+        assert shown['height'] == side.height() - (logo.height() + 24)
+
+
+class TestSettingsLiveRefresh:
+    """设置页保存后必须直接调用到主窗口的换肤/换图标，不能等重启。"""
+
+    def test_general_save_calls_host_theme_and_logo(self, qtbot, monkeypatch):
+        from ui.window.settings_window import GeneralWidget
+
+        from config import load_user_settings as real_load
+
+        cfg = dict(real_load())        # 用真实配置副本，保证各 Tab 都能加载
+        cfg['theme_color'] = '#9B0D14'
+        monkeypatch.setattr('ui.window.settings_window.load_user_settings',
+                            lambda: dict(cfg))
+        monkeypatch.setattr('ui.window.settings_window.save_user_settings',
+                            lambda value: cfg.update(value))
+
+        class Host(QWidget):
+            def __init__(self):
+                super().__init__()
+                self.calls = []
+
+            def apply_theme(self):
+                self.calls.append('theme')
+
+            def refresh_logo(self):
+                self.calls.append('logo')
+
+        host = Host()
+        qtbot.addWidget(host)
+        widget = GeneralWidget(host)
+        qtbot.addWidget(widget)
+        widget.show()
+
+        widget._theme_pending = '#1F6FEB'
+        widget.save()
+
+        assert host.calls == ['theme', 'logo']
+        assert cfg['theme_color'] == '#1F6FEB'
+
+
+class TestMainEditorFallback:
+    """v2 只给节次时，即使拿不到索引也必须能打开编辑器。"""
+
+    def test_open_classlist_without_index(self, qtbot, monkeypatch):
+        from PySide6.QtWidgets import QDialog
+
+        from ui.window.main_window import Main
+
+        model = PandasQItemModel(data=DataFrame({'周日': ['语文', '数学']}))
+        tv = QTableView()
+        tv.setModel(model)
+        created = {}
+
+        class FakeEditor(QDialog):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+                created['selected'] = kwargs.get('selected_index')
+                created['title'] = kwargs.get('title')
+
+        monkeypatch.setattr('ui.window.main_window.TableEditor', FakeEditor)
+
+        host = SimpleNamespace(
+            data={'model_classlist_today': model, 'classes': ['语文', '数学']},
+            classlist_tv=tv,
+            onduty_tv=QTableView(),
+            reuse_dialog=lambda name: False,
+            track_dialog=lambda name, dlg: setattr(host, name, dlg) or dlg,
+            _after_classlist_edit=lambda *a: None,
+        )
+        Main.openWn_classlist(host, None)
+
+        assert created['title'] == '调整课表'
+        assert created['selected']                 # 第一节课被选中
+        assert 'wn_classlist' in vars(host)
+
+
+class TestResponsive:
+    @pytest.mark.parametrize('size, minimum_cols', [
+        ((1024, 640), 2),
+        ((1366, 768), 2),
+        ((1920, 1080), 3),
+        ((3840, 2160), 4),
+    ])
+    def test_layout_stays_inside_window(self, v2, size, minimum_cols):
+        width, height = size
+        v2.setGeometry(0, 0, width, height)
+        v2._apply_responsive_metrics()
+        v2._responsive_key = None               # 强制重算同一尺寸
+        v2._apply_responsive_metrics()
+
+        assert v2.width() == width
+        assert v2.height() == height
+        assert v2._app_columns() >= minimum_cols
+        # 顶栏必须容得下标题和三行内容
+        assert v2._top_bar.height() >= v2.progress_title.sizeHint().height()
+        # 左右栏不能为 0，也不能把中间挤没
+        assert v2.schedule_wrap.width() > 0
+        assert v2.sidebar.width() > 0
+        assert v2._mid.width() > 0
+        # 课表卡片不超出滚动区宽度
+        card = v2._schedule_box.itemAt(0).widget()
+        assert card.width() <= v2._schedule_box.geometry().width() + 2
+
+    def test_app_grid_columns_change_with_width(self, v2):
+        v2.setGeometry(0, 0, 1024, 640)
+        v2._apply_responsive_metrics()
+        narrow = v2._app_columns()
+        v2.setGeometry(0, 0, 1920, 1080)
+        v2._apply_responsive_metrics()
+        wide = v2._app_columns()
+        assert narrow <= wide

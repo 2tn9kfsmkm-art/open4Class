@@ -25,11 +25,12 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from PySide6.QtCore import QFileInfo, QSize, Qt, QTimer
+from PySide6.QtCore import QFileInfo, QModelIndex, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from config import load_user_settings, school_logo_path
@@ -65,18 +66,23 @@ def _letters(name: str) -> str:
     return (name or '?').strip()[:1].upper()
 
 
-class _IconTile(QPushButton):
+class _IconTile(QToolButton):
     """应用图标：优先取 exe 图标，取不到用首字母色块。"""
 
     _PALETTE = ('#2E7D32', '#C62828', '#1565C0', '#455A64',
                 '#6A3D9A', '#A0522D', '#1F3A93', '#6B7A22')
 
-    def __init__(self, name: str, path: str, index: int, parent=None):
+    def __init__(self, name: str, path: str, index: int, parent=None,
+                 icon_px: int = 56):
         super().__init__(parent)
         self.app_name = name
         self.setObjectName('v2App')
         self.setToolTip(path or name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 桌面风格：图标在上、名字在下，窄屏也不会被横向挤没。
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.setAutoRaise(True)
+        self.setMinimumWidth(64)
 
         target = path
         if target and not target.lower().endswith(('.exe', '.lnk', '.bat', '.cmd')):
@@ -105,19 +111,46 @@ class _IconTile(QPushButton):
             p.end()
             icon = QIcon(pix)
         self.setIcon(icon)
-        self.setIconSize(QSize(56, 56))
+        self.setIconSize(QSize(icon_px, icon_px))
         self.setText(name)
-        self.setStyleSheet('text-align: center;')
 
 
 def _clear_bg(widget):
-    """把容器背景设为透明（QSS 里写 transparent 有时不生效）。"""
+    """把容器背景设为透明（不要用 stylesheet，否则会盖掉父级 QSS）。"""
     widget.setAutoFillBackground(False)
-    widget.setStyleSheet('background: transparent;')
 
 
-def _panel(title: str, sub: str = '') -> tuple[QFrame, QVBoxLayout]:
-    """面板：头部标题 + 内容区（内容区布局可安全清空）。"""
+def _transparent_scroll(scroll: QScrollArea):
+    """滚动区背景透明。
+
+    QScrollArea 的 viewport 是独立子控件，默认会刷成 palette 的白底，
+    把左栏的主题色整块盖住（表现为白色卡片 + 白字看不见）。
+    这里的 QSS 只匹配滚动区自身和 viewport，不会影响卡片内的文字颜色。
+    """
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.viewport().setAutoFillBackground(False)
+    scroll.setStyleSheet(
+        'QScrollArea { background: transparent; border: none; }'
+        'QScrollArea > QWidget > QWidget { background: transparent; }')
+
+
+def _paint_primary_bg(widget):
+    """给侧栏容器上主题色底。
+
+    注意用**带 objectName 的规则**写在容器自己的 stylesheet 里：
+    不带选择器的内联样式会作用到所有子控件，把 QSS 里的白字/卡片样式盖掉；
+    带选择器则只命中容器本身，子控件继续继承外层的 v2 样式。
+    """
+    from ui.tokens import COLORS
+
+    name = widget.objectName()
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    widget.setStyleSheet(
+        f'QWidget#{name} {{ background: {COLORS["primary"]}; }}')
+
+
+def _panel(title: str, sub: str = '', scroll: bool = True) -> tuple[QFrame, QVBoxLayout]:
+    """面板：头部标题 + 独立内容区；内容过高时可滚动。"""
     frame = QFrame()
     frame.setObjectName('v2Panel')
     box = QVBoxLayout(frame)
@@ -141,7 +174,21 @@ def _panel(title: str, sub: str = '') -> tuple[QFrame, QVBoxLayout]:
     body_box.setContentsMargins(0, 0, 0, 0)
     body_box.setSpacing(8)
     body_box.addStretch(1)
-    box.addWidget(body, 1)
+
+    if scroll:
+        area = QScrollArea()
+        area.setObjectName('v2PanelScroll')
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setWidget(body)
+        _transparent_scroll(area)
+        _clear_bg(body)
+        box.addWidget(area, 1)
+        from ui.component.touch import enable_touch_scroll
+        enable_touch_scroll(area)
+    else:
+        box.addWidget(body, 1)
     return frame, body_box
 
 
@@ -156,6 +203,8 @@ class MainV2(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._built = False
         self._signature = None
+        self._logo_key = None
+        self._responsive_key = None
 
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -177,12 +226,15 @@ class MainV2(QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+        QTimer.singleShot(0, self._apply_responsive_metrics)
         QTimer.singleShot(0, self.refresh)
 
     # ------------------------------------------------ 布局：顶部
     def _build_top(self, grid: QGridLayout):
         bar = QFrame()
         bar.setObjectName('v2TopBar')
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._top_bar = bar
         bar.setFixedHeight(self._px(96))
         box = QVBoxLayout(bar)
         box.setContentsMargins(28, 12, 28, 12)
@@ -210,24 +262,60 @@ class MainV2(QWidget):
         grid.addWidget(bar, 0, 1, 1, 2)
 
     def _px(self, n: int) -> int:
+        """布局密度：同时考虑全局字号和窗口尺寸，不把 4K 当成放大画布。"""
         from ui.tokens import current_font_scale
-        return max(1, int(n * current_font_scale()))
+        width = self.width() or self.screen().availableGeometry().width()
+        size_scale = min(1.15, max(0.82, width / 1920.0))
+        return max(1, round(n * current_font_scale() * size_scale))
+
+    def _apply_responsive_metrics(self):
+        """按实际窗口尺寸调整列宽、顶栏、应用列数和侧栏节奏。"""
+        self.ensurePolished()
+        width = max(1, self.width())
+        height = max(1, self.height())
+        key = (width, height)
+        if key == self._responsive_key:
+            return
+        self._responsive_key = key
+
+        # 侧栏给内容一个可靠下限，但不再把宽度锁死；超出的空间仍按比例分配。
+        self.schedule_wrap.setMinimumWidth(max(150, min(280, round(width * 0.13))))
+        self.sidebar.setMinimumWidth(max(190, min(340, round(width * 0.19))))
+
+        # 顶栏高度由真实字体尺寸决定，避免高 DPI 下 96px 装不下两行内容。
+        text_h = max(lbl.sizeHint().height() for lbl in (
+            self.progress_title, self.progress_time, self.next_pill))
+        top_h = max(self._px(96),
+                    text_h + self.progress.sizeHint().height() + self._px(30))
+        self._top_bar.setFixedHeight(top_h)
+        self._schedule_head.setFixedHeight(top_h)
+        self._side_head.setFixedHeight(top_h)
+        self.next_pill.setVisible(width >= 1180)
+
+        self._cd_box.setSpacing(max(12, min(34, round(height * 0.035))))
+        self._app_sig = None                 # 宽度变了，应用网格列数也要重算
+        self._logo_key = None
+        self._refresh_apps()
+        self._refresh_logo()
 
     # ------------------------------------------------ 布局：左栏课表
     def _build_schedule(self, grid: QGridLayout):
         wrap = QWidget()
         wrap.setObjectName('v2Schedule')
         wrap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        from ui.tokens import COLORS
-        wrap.setStyleSheet(f'background: {COLORS["primary"]};')
+        self.schedule_wrap = wrap
+        _paint_primary_bg(wrap)
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
 
         head = QLabel('课  表')
+        self._schedule_head = head
         head.setAlignment(Qt.AlignmentFlag.AlignCenter)
         head.setFixedHeight(self._px(96))
-        head.setStyleSheet('color: white; font-size: 26px; font-weight: bold;'
+        head.setAutoFillBackground(False)
+        head.setStyleSheet('color: white; background: transparent;'
+                           ' font-size: 26px; font-weight: bold;'
                            ' letter-spacing: 2px;')
         box.addWidget(head)
 
@@ -243,7 +331,7 @@ class MainV2(QWidget):
         self._schedule_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
-        _clear_bg(scroll.viewport())
+        _transparent_scroll(scroll)
         _clear_bg(inner)
 
         from ui.component.touch import enable_touch_scroll
@@ -254,6 +342,7 @@ class MainV2(QWidget):
     # ------------------------------------------------ 布局：中左
     def _build_middle(self, grid: QGridLayout):
         mid = QWidget()
+        self._mid = mid
         box = QVBoxLayout(mid)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
@@ -270,8 +359,8 @@ class MainV2(QWidget):
         self._app_box = app_box
         box.addWidget(app_frame, 44)
 
-        # 随机点名（只留一个按钮）
-        rand_frame, rand_box = _panel('随机点名')
+        # 随机点名（只留一个按钮；这个面板不需要滚动）
+        rand_frame, rand_box = _panel('随机点名', scroll=False)
         self.random_btn = QPushButton('开 始')
         self.random_btn.setObjectName('v2Random')
         self.random_btn.clicked.connect(self.main.openWn_random)
@@ -314,7 +403,7 @@ class MainV2(QWidget):
         self._msg_box.addStretch(1)
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
-        _clear_bg(scroll.viewport())
+        _transparent_scroll(scroll)
         _clear_bg(inner)
 
         from ui.component.touch import enable_touch_scroll
@@ -327,14 +416,15 @@ class MainV2(QWidget):
         side = QWidget()
         side.setObjectName('v2Sidebar')
         side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        from ui.tokens import COLORS
-        side.setStyleSheet(f'background: {COLORS["primary"]};')
+        self.sidebar = side
+        _paint_primary_bg(side)
         box = QVBoxLayout(side)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
 
         # 学校 / 班级（顶部一行，与右栏连成一体）
         head = QWidget()
+        self._side_head = head
         head.setFixedHeight(self._px(96))
         _clear_bg(head)
         hbox = QVBoxLayout(head)
@@ -383,6 +473,9 @@ class MainV2(QWidget):
         self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         self.logo_lbl.setToolTip('点击打开菜单')
+        self.logo_lbl.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.logo_lbl.mousePressEvent = self._on_logo_clicked
         lb = QHBoxLayout()
         lb.setContentsMargins(12, 0, 12, 16)
         lb.addWidget(self.logo_lbl)
@@ -390,9 +483,30 @@ class MainV2(QWidget):
 
         grid.addWidget(side, 0, 3, 2, 1)
 
-    # ------------------------------------------------ 刷新
+    # ------------------------------------------------ 刷新 / 设置即时生效
+    def apply_theme(self):
+        """设置里保存主题色后，立即重渲染 v2，不必重启进程。"""
+        from config import QSS_DIR
+        from tools.qss2qt import setQss
+
+        setQss(QSS_DIR + 'v2_main.qss', self)
+        _paint_primary_bg(self.schedule_wrap)
+        _paint_primary_bg(self.sidebar)
+        self._refresh_sidebar_text()
+        self.update()
+
+    def refresh_logo(self):
+        """强制丢弃校徽缓存；设置页选择/恢复图标后立即调用。"""
+        self._logo_key = None
+        self._refresh_logo()
+
+    def _on_logo_clicked(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.main.open_start_menu()
+
     def refresh(self):
         try:
+            self._apply_responsive_metrics()
             self._refresh_progress()
             self._refresh_clock()
             self._refresh_sidebar_text()
@@ -467,8 +581,16 @@ class MainV2(QWidget):
 
     def _refresh_sidebar_text(self):
         cfg = load_user_settings()
-        self.school_lbl.setText(cfg.get('school_name', ''))
-        self.class_lbl.setText(cfg.get('class_full_name', ''))
+        school = cfg.get('school_name', '')
+        klass = cfg.get('class_full_name', '')
+        # 学校名很长或侧栏较窄时省略显示，但保留完整 tooltip。
+        width = max(80, self.sidebar.width() - 48)
+        self.school_lbl.setText(self.school_lbl.fontMetrics().elidedText(
+            school, Qt.TextElideMode.ElideRight, width))
+        self.school_lbl.setToolTip(school)
+        self.class_lbl.setText(self.class_lbl.fontMetrics().elidedText(
+            klass, Qt.TextElideMode.ElideRight, width))
+        self.class_lbl.setToolTip(klass)
 
     # ---- 课表
     def _refresh_schedule(self):
@@ -483,10 +605,13 @@ class MainV2(QWidget):
         except Exception:                        # noqa: BLE001
             times = []
 
+        from ui.tokens import COLORS
         current = self._lesson_window()
         current_slot = current[0] if current else None
+        current_text = COLORS['primary-deep']
 
-        sig = (tuple(courses), tuple(map(str, times)), current_slot)
+        sig = (tuple(courses), tuple(map(str, times)), current_slot,
+               self.width(), self.height())
         if sig == self._signature:
             return
         self._signature = sig
@@ -504,8 +629,19 @@ class MainV2(QWidget):
             frame.setObjectName('v2Period')
             frame.setFrameShape(QFrame.Shape.NoFrame)
             frame.setFixedHeight(self._px(76))
-            frame.setProperty('current', 'true' if (current_slot == i + 1) else 'false')
+            is_current = current_slot == i + 1
+            frame.setProperty('current', 'true' if is_current else 'false')
             frame.setCursor(Qt.CursorShape.PointingHandCursor)
+            # 卡片样式写在卡片自身上，确保在任何主题/父级 QSS 下都能画出底色。
+            if is_current:
+                frame.setStyleSheet(
+                    'QFrame#v2Period { background: #FFFFFF; border: 1px solid #FFFFFF;'
+                    ' border-radius: 10px; }')
+            else:
+                frame.setStyleSheet(
+                    'QFrame#v2Period { background: rgba(255, 255, 255, 20);'
+                    ' border: 1px solid rgba(255, 255, 255, 48);'
+                    ' border-radius: 10px; }')
             v = QVBoxLayout(frame)
             v.setContentsMargins(12, 6, 12, 6)
             v.setSpacing(0)
@@ -516,12 +652,30 @@ class MainV2(QWidget):
             name.setObjectName('v2PeriodName')
             t = QLabel(f'{times[i][0]} – {times[i][1]}' if i < len(times) else '')
             t.setObjectName('v2PeriodTime')
-            for lbl in (idx, name, t):
+            text_color = current_text if is_current else '#FFFFFF'
+            sub_color = current_text if is_current else 'rgba(255, 255, 255, 184)'
+            for lbl, color in ((idx, sub_color), (name, text_color), (t, sub_color)):
+                # 让双击落在卡片本身，而不是被 QLabel 吃掉
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                lbl.setStyleSheet(f'color: {color}; background: transparent;')
                 v.addWidget(lbl)
+            frame.setFixedHeight(max(
+                self._px(76),
+                sum(lbl.sizeHint().height() for lbl in (idx, name, t)) + 12))
+            frame.setToolTip('双击调整这一天的课表')
 
+            # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
             frame.mouseDoubleClickEvent = (
-                lambda event: self.main.openWn_classlist())
+                lambda event, slot=i: self._edit_classlist(slot))
             self._schedule_box.insertWidget(self._schedule_box.count() - 1, frame)
+
+    def _edit_classlist(self, slot: int):
+        view = self.main.classlist_tv
+        model = view.model()
+        index = (model.index(slot, 0)
+                 if model is not None and 0 <= slot < model.rowCount()
+                 else QModelIndex())
+        self.main.openWn_classlist(index)
 
     # ---- 值日
     def _refresh_duty(self):
@@ -532,6 +686,10 @@ class MainV2(QWidget):
         except Exception:                        # noqa: BLE001
             return
         rows = [r for r in rows if r and r != '暂无值日信息']
+        sig = (tuple(rows), self.width(), self.height())
+        if sig == getattr(self, '_duty_sig', None):
+            return
+        self._duty_sig = sig
 
         # 保留末尾弹簧：count-1 之前的都是内容
         while self._duty_box.count() > 1:
@@ -540,6 +698,7 @@ class MainV2(QWidget):
             if w is not None:
                 w.deleteLater()
 
+        self._duty_rows = []
         for text in rows:
             parts = text.split()
             job, names = (parts[-1], ' '.join(parts[:-1])) if len(parts) > 1 else ('', text)
@@ -555,11 +714,38 @@ class MainV2(QWidget):
             jl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             nl = QLabel(names)
             nl.setObjectName('v2DutyNames')
+            for lbl in (jl, nl):
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            row.setFixedHeight(max(
+                self._px(48), max(jl.sizeHint().height(), nl.sizeHint().height()) + 14))
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.setToolTip('双击调整值日生')
+            row.mouseDoubleClickEvent = (
+                lambda event, row_index=len(self._duty_rows): self._edit_onduty(row_index))
+            self._duty_rows.append(text)
             h.addWidget(jl, 0)
             h.addWidget(nl, 1)
             self._duty_box.insertWidget(self._duty_box.count() - 1, row)
 
+    def _edit_onduty(self, row: int):
+        view = self.main.onduty_tv
+        model = view.model()
+        index = (model.index(row, 0)
+                 if model is not None and 0 <= row < model.rowCount()
+                 else QModelIndex())
+        self.main.openWn_Onduty(index)
+
     # ---- 应用
+    def _app_columns(self) -> int:
+        """按中左栏实际宽度决定每行几个图标（4 / 3 / 2）。"""
+        base = self._mid.width() if self._mid.width() > 0 else self.width() * 0.31
+        available = max(160, base - 48)      # 扣掉面板左右边距
+        if available >= 4 * 96:
+            return 4
+        if available >= 3 * 96:
+            return 3
+        return 2
+
     def _refresh_apps(self):
         main = self.main
         try:
@@ -568,9 +754,11 @@ class MainV2(QWidget):
             return
         names = [str(v) for v in df.iloc[:, 0].tolist()] if len(df) else []
         paths = [str(v) for v in df.iloc[:, 1].tolist()] if df.shape[1] > 1 else [''] * len(names)
-        if names == getattr(self, '_app_sig', None):
+        columns = self._app_columns()
+        sig = (tuple(names), tuple(paths), columns)
+        if sig == getattr(self, '_app_sig', None):
             return
-        self._app_sig = names
+        self._app_sig = sig
 
         while self._app_box.count() > 1:
             item = self._app_box.takeAt(0)
@@ -582,11 +770,12 @@ class MainV2(QWidget):
         grid_holder.setObjectName('v2AppGrid')
         gh = QGridLayout(grid_holder)
         gh.setContentsMargins(0, 0, 0, 0)
-        gh.setSpacing(4)
+        gh.setSpacing(6)
+        icon_px = max(36, min(64, self._px(56)))
         for i, (name, path) in enumerate(zip(names, paths)):
-            tile = _IconTile(name, path, i)
+            tile = _IconTile(name, path, i, icon_px=icon_px)
             tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
-            gh.addWidget(tile, i // 4, i % 4)
+            gh.addWidget(tile, i // columns, i % columns)
         self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
 
     def _launch_app(self, name: str):
@@ -679,34 +868,42 @@ class MainV2(QWidget):
             t = QLabel(title)
             t.setObjectName('v2MsgTitle')
             t.setWordWrap(True)
+            t.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             v.addWidget(t)
             if body:
                 b = QLabel(body)
                 b.setObjectName('v2MsgBody')
                 b.setWordWrap(True)
+                b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 v.addWidget(b)
             card.mouseDoubleClickEvent = (
                 lambda event: self.main.openWn_Message())
             self._msg_box.insertWidget(self._msg_box.count() - 1, card)
 
     # ---- 校徽
-    def _refresh_logo(self):
-        if getattr(self, '_logo_done', False):
+    def _refresh_logo(self, force: bool = False):
+        path = school_logo_path()
+        width = max(80, self.sidebar.width() - 24)
+        max_h = max(80, min(220, self.height() // 5))
+        key = (path, width, max_h)
+        if not force and key == self._logo_key:
             return
-        self._logo_done = True
-        pix = QPixmap(school_logo_path())
+        pix = QPixmap(path)
         if pix.isNull():
             return
-        width = max(80, self.width() // 5 - 24)
-        self.logo_lbl.setPixmap(pix.scaledToWidth(
-            width, Qt.TransformationMode.SmoothTransformation))
-        self.logo_lbl.mousePressEvent = (
-            lambda event: self.main.open_start_menu())
+        scaled = pix.scaled(width, max_h,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+        self.logo_lbl.setPixmap(scaled)
+        # 只定高度，宽度交给右栏；这样换图不会反过来把侧栏撑宽。
+        self.logo_lbl.setFixedHeight(scaled.height() + 4)
+        self.logo_lbl.setToolTip('点击打开菜单')
+        self._logo_key = key
 
-    # ---- 窗口尺寸变化时重算校徽宽度
+    # ---- 窗口尺寸变化时重算布局与校徽
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._logo_done = False
+        self._apply_responsive_metrics()
         self._refresh_logo()
 
 

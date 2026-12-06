@@ -62,14 +62,14 @@ QLabel#v2CdValue   { font-size: @font-display; font-weight: bold; }
 QLabel#v2CdUnit    { font-size: @font-h2; font-weight: bold; }
 QPushButton#v2Settings {
     color: @white;
-    background: rgba(255, 255, 255, 0.12);
-    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 31);
+    border: 1px solid rgba(255, 255, 255, 51);
     border-radius: 8px;
     font-size: @font-h2;
     font-weight: bold;
     min-height: 44px;
 }
-QPushButton#v2Settings:hover { background: rgba(255, 255, 255, 0.2); }
+QPushButton#v2Settings:hover { background: rgba(255, 255, 255, 51); }
 
 /* ---------------- 左栏：课表 ---------------- */
 QWidget#v2Schedule {
@@ -79,8 +79,9 @@ QScrollArea#v2ScheduleScroll { background: transparent; border: none; }
 QWidget#v2ScheduleInner { background: transparent; }
 
 QFrame#v2Period {
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    /* Qt QSS 的 rgba 透明度是 0-255，不是 0-1；写小数会被忽略 */
+    background: rgba(255, 255, 255, 20);
+    border: 1px solid rgba(255, 255, 255, 48);
     border-radius: 10px;
 }
 QFrame#v2Period[current="true"] {
@@ -89,9 +90,9 @@ QFrame#v2Period[current="true"] {
 }
 QFrame#v2Period[current="true"] QLabel { color: @primary-deep; }
 
-QLabel#v2PeriodIdx  { font-size: @font-body; color: rgba(255,255,255,0.72); }
+QLabel#v2PeriodIdx  { font-size: @font-body; color: rgba(255,255,255,184); }
 QLabel#v2PeriodName { font-size: @font-h2; font-weight: bold; }
-QLabel#v2PeriodTime { font-size: @font-body; color: rgba(255,255,255,0.72); }
+QLabel#v2PeriodTime { font-size: @font-body; color: rgba(255,255,255,184); }
 
 /* ---------------- 中左：值日 / 应用 / 点名 ---------------- */
 QFrame#v2Panel {
@@ -117,15 +118,14 @@ QLabel#v2Job {
 }
 QLabel#v2DutyNames { font-size: @font-h2; font-weight: bold; color: @neutral-900; }
 
-QPushButton#v2App {
+QToolButton#v2App {
     background: transparent;
     border: none;
     color: @neutral-650;
     font-size: @font-body;
-    min-width: 96px;
     padding: 4px 2px;
 }
-QPushButton#v2App:hover { background: @v2-chip; border-radius: 8px; }
+QToolButton#v2App:hover { background: @v2-chip; border-radius: 8px; }
 
 QPushButton#v2Random {
     background: @primary;
@@ -174,7 +174,28 @@ QLabel#v2MsgFoot {
 
 /* 滚动区内部与倒计时容器：透明，避免出现白底方块 */
 QWidget#v2MsgInner, QWidget#v2ScheduleInner, QWidget#v2CdBox,
-QWidget#v2AppGrid { background: transparent; }
+QWidget#v2AppGrid, QWidget#v2PanelBody,
+QScrollArea#v2PanelScroll, QScrollArea#v2PanelScroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+/* 滚动条：细、半透明，避免大灰块抢视线 */
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: rgba(120, 110, 100, 82);
+    border-radius: 5px;
+    min-height: 32px;
+}
+QScrollBar::handle:vertical:hover { background: rgba(120, 110, 100, 128); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+}
 
 /* 左栏文字统一白色；容器一律透明，避免出现白底方块 */
 QWidget#v2Schedule QLabel { color: @white; }

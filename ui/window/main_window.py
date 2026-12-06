@@ -543,7 +543,16 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             self._start_menu = None
             return
 
-        sidebar = self.sidebar_wg
+        # v2 里真正的侧栏是 main_v2.sidebar；旧的 sidebar_wg 已隐藏，
+        # 再用它定位会得到 (0, 0)，菜单就被挤到屏幕左上角。
+        v2 = getattr(self, '_v2', None)
+        if v2 is not None and v2.sidebar.isVisible():
+            sidebar = v2.sidebar
+            logo = v2.logo_lbl
+        else:
+            sidebar = self.sidebar_wg
+            logo = self.icon_l
+
         menu = StartMenu(
             on_settings=lambda: self.open_settings(),
             on_minimize=lambda: self.showMinimized(),
@@ -553,8 +562,8 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         menu.on_closed = lambda: setattr(
             self, '_menu_closed_at', time.monotonic())
 
-        # 盖住侧栏，但把底部 logo 让出来：这样还能再点图标收起
-        logo_h = self.icon_l.height() + 24
+        # 盖住当前可见侧栏，但把底部 logo 让出来：还能再点图标收起。
+        logo_h = (logo.height() + 24) if logo.isVisible() else 24
         top_left = sidebar.mapToGlobal(QPoint(0, 0))
         menu.show_over(top_left, sidebar.width(),
                        max(120, sidebar.height() - logo_h))
@@ -600,6 +609,12 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             }.get(k)
             if fn:
                 fn()
+        # v2 的所有面板统一在设置保存后刷新一次（课表/值日/倒计时/消息都可能变）。
+        v2 = getattr(self, '_v2', None)
+        if v2 is not None:
+            if 'general' in keys:
+                v2.apply_theme()          # 顺带把学校名/班级名换成新值
+            v2.refresh()
 
     # ---------- 待办提醒 ----------
     def _reload_reminders(self):
@@ -728,9 +743,14 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 后关的那个会把先改的内容覆盖掉
         if self.reuse_dialog('wn_classlist'):
             return
-        if lesson is None:
-            return
-        data = lesson.data()
+        # v2 卡片可能只提供节次；没有索引时也要能打开编辑器，
+        # 不能像旧表格那样把 None 当成“用户没点中”直接返回。
+        if lesson is None or not lesson.isValid():
+            model = self.classlist_tv.model()
+            lesson = (model.index(0, 0)
+                      if model is not None and model.rowCount() > 0
+                      else QModelIndex())
+        data = lesson.data() if lesson.isValid() else None
         self.onduty_tv.clearSelection()
         selected_index = list(zip(*where(
             self.data['model_classlist_today']._df == data)))
@@ -766,13 +786,19 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         self.data.classlist_chain.play(self)
         self.classlist_tv.clearSelection()
         self.classlist_tv.setCurrentIndex(QModelIndex())
+        if getattr(self, '_v2', None) is not None:
+            self._v2.refresh()
 
     def openWn_Onduty(self, stu: QModelIndex|None = None):
-        if stu is None:
-            return
         if self.reuse_dialog('wn_Onduty'):
             return
-        data = stu.data()
+        # v2 值日行只携带业务行号；空索引时仍允许打开完整值日表。
+        if stu is None or not stu.isValid():
+            model = self.onduty_tv.model()
+            stu = (model.index(0, 0)
+                   if model is not None and model.rowCount() > 0
+                   else QModelIndex())
+        data = stu.data() if stu.isValid() else None
         self.onduty_tv.clearSelection()
 
         content_delegate = lambda names: OndutyContentDelegate(names, get_onduty_jobs())
@@ -825,6 +851,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 编辑完清掉选中框，避免看起来"卡在某一格"
         self.onduty_tv.clearSelection()
         self.onduty_tv.setCurrentIndex(QModelIndex())
+        if getattr(self, '_v2', None) is not None:
+            self._v2.refresh()
+
     def openWn_AddApp(self, urls=None):
         self.wn_AddApp = AddApp(self, urls=urls)
         if self.wn_AddApp.exec() == QDialog.Accepted:
@@ -844,12 +873,17 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                extra='QTableView::item { padding: 6px 5px; }')
         setQss(QSS_DIR + 'applink.qss', self.applink_tv)
         setQss(QSS_DIR + 'sidebar.qss', self.sidebar_wg)
+        # 上面的调用更新 v1；真正可见的 v2 也要立即换肤。
+        if getattr(self, '_v2', None) is not None:
+            self._v2.apply_theme()
         self.update()
 
     def refresh_logo(self):
-        """设置里换过学校图标后，刷新侧栏底部那张图。"""
+        """设置里换过学校图标后，立即刷新当前可见的侧栏。"""
         self._logo_source = QPixmap(school_logo_path())
         self._fit_logo()
+        if getattr(self, '_v2', None) is not None:
+            self._v2.refresh_logo()
 
     def _fit_logo(self):
         """让学校图标铺满侧栏宽度（只调高度，绝不动宽度约束）。
