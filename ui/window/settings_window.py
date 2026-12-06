@@ -1870,8 +1870,13 @@ class SettingsDialog(QDialog):
         if p is not None and hasattr(p, 'openWn_Message'):
             p.openWn_Message()
 
-    def accept(self):
+    def done(self, result):
+        """关闭设置（按钮 / X / Esc）都要把改动通知主窗口。
+
+        原来只有「关闭」按钮走 accept() 才会 emit changed —— 用右上角 X 关闭时
+        主窗口收不到通知，提醒引擎不会重载，表现就是"改了没反应"。
+        """
         if self._dirty:
             self.changed.emit(set(self._dirty))
             self._dirty.clear()
-        super().accept()
+        super().done(result)

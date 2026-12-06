@@ -1,5 +1,7 @@
 """设置 → 「提醒」页签：提醒列表 + 新增/编辑对话框。"""
 
+from datetime import datetime
+
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout,
@@ -287,6 +289,22 @@ class ReminderEditor(QDialog):
                 'date': self.once_de.date().toString('yyyy-MM-dd'),
             }
 
+            # 一次性 + 时间已过：存下来也不会响，先问一句
+            if repeat_type == REPEAT_ONCE:
+                chosen = self.once_de.date().toPython()
+                first = parse_hhmm(times[0])
+                if first is not None:
+                    moment = datetime.combine(chosen, first)
+                    if moment <= datetime.now():
+                        ans = QMessageBox.question(
+                            self, '这个时间已经过了',
+                            f'{moment:%m月%d日 %H:%M} 已经过了，保存后今天不会响。\n\n'
+                            '选「是」回去改时间；选「否」仍然保存。',
+                            QMessageBox.StandardButton.Yes
+                            | QMessageBox.StandardButton.No)
+                        if ans == QMessageBox.StandardButton.Yes:
+                            return None
+
         periods = 'all'
         if not self.all_periods_cb.isChecked():
             periods = [i for i, cb in enumerate(self.period_cbs, 1)
@@ -339,6 +357,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
     # ---------- 界面 ----------
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        self._filling = False          # 重建表格时屏蔽 itemChanged，避免误存
 
         top = QHBoxLayout()
         self.sound_cb = QCheckBox('启用提示音')
@@ -370,6 +389,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
             QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.itemDoubleClicked.connect(lambda _item: self._on_edit())
         self.table.itemSelectionChanged.connect(self._sync_buttons)
+        self.table.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.table, 1)
 
         buttons = QHBoxLayout()
@@ -424,20 +444,34 @@ class ReminderSettingsWidget(SettingsWidgetBase):
 
     # ---------- 列表 ----------
     def _refresh_table(self):
-        table = self.table
-        table.setRowCount(len(self._items))
-        for row, item in enumerate(self._items):
-            table.setItem(row, 0, QTableWidgetItem(item['title']))
-            table.setItem(row, 1, QTableWidgetItem(describe_trigger(item)))
-            table.setItem(row, 2, QTableWidgetItem(
-                describe_dismiss(item['dismiss'])))
-            flag = QTableWidgetItem('')
-            flag.setFlags(Qt.ItemFlag.ItemIsUserCheckable
-                          | Qt.ItemFlag.ItemIsEnabled)
-            flag.setCheckState(Qt.CheckState.Checked if item['enabled']
-                               else Qt.CheckState.Unchecked)
-            table.setItem(row, 3, flag)
+        self._filling = True
+        try:
+            table = self.table
+            table.setRowCount(len(self._items))
+            for row, item in enumerate(self._items):
+                table.setItem(row, 0, QTableWidgetItem(item['title']))
+                table.setItem(row, 1, QTableWidgetItem(describe_trigger(item)))
+                table.setItem(row, 2, QTableWidgetItem(
+                    describe_dismiss(item['dismiss'])))
+                flag = QTableWidgetItem('')
+                flag.setFlags(Qt.ItemFlag.ItemIsUserCheckable
+                              | Qt.ItemFlag.ItemIsEnabled)
+                flag.setCheckState(Qt.CheckState.Checked if item['enabled']
+                                   else Qt.CheckState.Unchecked)
+                table.setItem(row, 3, flag)
+        finally:
+            self._filling = False
         self._sync_buttons()
+
+    def _on_item_changed(self, item):
+        """勾/取消「启用」即时保存，不用再点保存按钮。"""
+        if self._filling or item.column() != 3:
+            return
+        self._autosave()
+
+    def _autosave(self):
+        """增删改都即时落盘 —— 避免"改了内存但忘了点保存"。"""
+        self.save()
 
     def _sync_buttons(self):
         has_rows = bool(self._items)
@@ -466,6 +500,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         self._items.append(dialog.result_reminder())
         self._refresh_table()
         self.table.selectRow(len(self._items) - 1)
+        self._autosave()
 
     def _on_edit(self):
         row = self._selected()
@@ -477,6 +512,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         self._items[row] = dialog.result_reminder()
         self._refresh_table()
         self.table.selectRow(row)
+        self._autosave()
 
     def _on_delete(self):
         row = self._selected()
@@ -489,6 +525,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
             return
         del self._items[row]
         self._refresh_table()
+        self._autosave()
 
     def _move(self, delta):
         row = self._selected()
@@ -501,3 +538,4 @@ class ReminderSettingsWidget(SettingsWidgetBase):
             self._items[target], self._items[row])
         self._refresh_table()
         self.table.selectRow(target)
+        self._autosave()
