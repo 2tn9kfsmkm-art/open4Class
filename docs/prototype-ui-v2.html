@@ -56,57 +56,59 @@
     letter-spacing: 2px;
   }
 
+  /* 顶部条：与 v1.x 悬浮条同一套画法
+     整条背景就是进度条：左（已过）主题色 + 右（未过）灰，中间 2px 白分隔，16px 圆角 */
   .top-bar {
     grid-column: 2 / 4;
+    padding: 12px 16px;
     display: flex;
     align-items: center;
-    gap: 24px;
-    padding: 0 28px;
-    background: var(--card);
-    border-bottom: 1px solid var(--line);
   }
 
-  .progress-wrap { flex: 1; }
-
-  .progress-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 10px;
-  }
-
-  .progress-title { font-size: 22px; font-weight: 700; }
-  .progress-title span { color: var(--primary); }
-
-  .progress-time {
-    font-size: 20px;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-2);
-    display: flex;
-    align-items: baseline;
-    gap: 16px;
-  }
-
-  .next-class {
-    padding: 3px 10px;
-    border-radius: 999px;
-    background: #F1EBE5;
-    color: var(--ink-2);
-    font-size: 16px;
-  }
-
-  .progress-track {
-    height: 12px;
-    border-radius: 999px;
-    background: #ECE6E0;
+  .bar {
+    position: relative;
+    flex: 1;
+    height: 72px;
+    border-radius: 16px;
     overflow: hidden;
+    background: rgba(120, 120, 126, .75);
   }
 
-  .progress-fill {
-    height: 100%;
+  .bar-done {
+    position: absolute;
+    inset: 0 auto 0 0;
     width: 46%;
+    background: rgba(155, 13, 20, .8);
+  }
+
+  .bar-divider {
+    position: absolute;
+    top: 0; bottom: 0;
+    left: 46%;
+    width: 2px;
+    background: rgba(255, 255, 255, .67);
+  }
+
+  .bar-text {
+    position: relative;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 0 24px;
+    color: #fff;
+  }
+
+  .bar-slot { font-size: 22px; font-weight: 700; letter-spacing: 1px; }
+  .bar-subject { font-size: 30px; font-weight: 800; }
+  .bar-time { font-size: 21px; font-variant-numeric: tabular-nums; opacity: .95; }
+  .bar-next {
+    margin-left: auto;
+    font-size: 20px;
+    padding: 6px 14px;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--primary), #C22B33);
+    background: rgba(255, 255, 255, .16);
+    white-space: nowrap;
   }
 
   .top-right {
@@ -358,44 +360,49 @@
   }
 
   .countdowns {
-    padding: 26px 20px;
+    padding: 34px 18px 0;
     display: flex;
     flex-direction: column;
-    gap: 26px;
+    justify-content: center;
+    gap: 46px;
   }
 
   .cd { text-align: center; }
 
-  .cd-label { font-size: 19px; opacity: .82; }
-
-  .cd-value {
-    font-size: 74px;
-    font-weight: 800;
-    line-height: 1.05;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 2px;
+  .cd-label {
+    font-size: 27px;          /* v1.x: 20pt */
+    font-weight: 700;
+    opacity: .95;
   }
 
-  .cd-unit { font-size: 22px; opacity: .82; margin-left: 4px; font-weight: 600; }
+  .cd-value {
+    font-size: 53px;          /* v1.x: 40pt */
+    font-weight: 800;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
 
+  .cd-unit { font-size: 27px; font-weight: 700; margin-left: 4px; }
+
+  /* v1.x：侧栏底部就是一张居中的校徽图，点击弹开始菜单 */
   .logo-box {
-    padding: 18px 16px 22px;
+    padding: 14px 16px 20px;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 10px;
   }
 
-  .logo-mark {
-    width: 56px; height: 56px;
-    border-radius: 50%;
-    background: #fff;
-    color: var(--primary);
-    display: flex; align-items: center; justify-content: center;
-    font-size: 13px; font-weight: 800; line-height: 1.1; text-align: center;
+  .logo-img {
+    width: 86%;
+    height: auto;
+    padding: 10px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, .08);
+    text-align: center;
+    font-size: 15px;
+    line-height: 1.5;
+    opacity: .95;
   }
-
-  .logo-text { font-size: 15px; line-height: 1.4; opacity: .9; }
 
   /* 右上角悬浮层预告：真正的悬浮条是独立窗口，这里只示意 */
   .hint {
@@ -411,17 +418,17 @@
   <!-- ① 左上：课表标题 -->
   <div class="top-left">课 表</div>
 
-  <!-- ② 中上：进度条（与悬浮窗同一套数据） -->
+  <!-- ② 中上：进度条（v1.x 画法：整条即进度，左实右灰 + 白分隔） -->
   <div class="top-bar">
-    <div class="progress-wrap">
-      <div class="progress-head">
-        <div class="progress-title">第 3 节 · <span>语文</span></div>
-        <div class="progress-time">
-          08:30 – 09:10 · 还剩 22 分钟
-          <span class="next-class">下一节 物理 10:00</span>
-        </div>
+    <div class="bar">
+      <div class="bar-done"></div>
+      <div class="bar-divider"></div>
+      <div class="bar-text">
+        <span class="bar-slot">第 3 节</span>
+        <span class="bar-subject">语文</span>
+        <span class="bar-time">08:30 – 09:10 · 还剩 22 分钟</span>
+        <span class="bar-next">下一节 物理 10:00</span>
       </div>
-      <div class="progress-track"><div class="progress-fill"></div></div>
     </div>
   </div>
 
@@ -609,8 +616,7 @@
       </div>
     </div>
     <div class="logo-box">
-      <div class="logo-mark">新中<br>初中</div>
-      <div class="logo-text">上海市新中<br>初级中学</div>
+      <div class="logo-img">上海市新中初级中学<br><span style="font-size:12px;opacity:.75">SHANGHAI XINZHONG JUNIOR HIGH SCHOOL</span></div>
     </div>
   </div>
 
