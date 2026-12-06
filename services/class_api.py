@@ -2,7 +2,7 @@
 # vendor: 本文件从 class-setup 仓库原样复制，请勿在这里改协议实现。
 #   repo   : https://github.com/2tn9kfsmkm-art/class-setup
 #   file   : tools/class_api_tool/class_api.py
-#   commit : 1d8920d（含 2026-11-10 的传输账号收缩改动）
+#   commit : 69b8330（含 2026-12 的重定向/响应大小/URL 规范化安全修复）
 # 协议要变，先在 class-setup 改并跑它的测试，再整体同步覆盖本文件；
 # 同步后跑 python -m pytest tests/unit/test_cloud_import.py 验证。
 # ============================================================================
@@ -72,10 +72,14 @@ DEFAULT_SERVER = "https://class-manager-3ke.pages.dev"
 AUTH_MESSAGE = b"class-setup-auth-v1"
 PBKDF2_ITERATIONS = 600_000
 MAX_BLOB = 700 * 1024
+# 云端响应在内存中的硬上限：encryptedBlob 之外还有 JSON 外壳与其它字段。
+MAX_RESPONSE_BYTES = MAX_BLOB + 64 * 1024
+_READ_CHUNK = 64 * 1024
 USER_AGENT = "ClassApiTool/1.0 (+class-setup)"
 
 __all__ = [
-    "DEFAULT_SERVER", "MAX_BLOB", "ApiToolError", "NetworkError", "HttpError",
+    "DEFAULT_SERVER", "MAX_BLOB", "MAX_RESPONSE_BYTES", "ApiToolError",
+    "NetworkError", "HttpError",
     "DecryptError", "ResponseFormatError", "ResponseMeta", "ClassData",
     "normalize_account", "normalize_password", "format_account",
     "format_password", "normalize_server_url", "derive_auth_key",
@@ -149,15 +153,41 @@ def format_password(value: Any) -> str:
 
 
 def normalize_server_url(value: Any) -> str:
+    """把用户输入的服务器地址规范成 scheme://host[:port][/path]。
+
+    - 缺少协议时补 https://
+    - 协议、主机名转小写，并去掉默认端口（http 80 / https 443）
+    - 去掉查询串和锚点，折叠重复斜杠与结尾斜杠
+    - 拒绝带用户名/密码的地址，避免凭据进入请求日志
+    """
     text = str(value or "").strip()
     if not text:
         text = DEFAULT_SERVER
     if "://" not in text:
         text = "https://" + text
-    parsed = urllib.parse.urlparse(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    parsed = urllib.parse.urlsplit(text)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
         raise ApiToolError("服务器地址必须是 http:// 或 https:// 开头的完整地址")
-    return text.rstrip("/")
+    if parsed.username is not None or parsed.password is not None:
+        raise ApiToolError("服务器地址不能包含用户名或密码")
+
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ApiToolError("服务器地址缺少主机名")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ApiToolError("服务器地址的端口无效") from exc
+    if ":" in host:  # IPv6 地址需要重新加方括号
+        host = f"[{host}]"
+
+    default_port = 80 if scheme == "http" else 443
+    netloc = host if port in (None, default_port) else f"{host}:{port}"
+    path = "/".join(part for part in parsed.path.split("/") if part)
+    if path:
+        path = "/" + path
+    return f"{scheme}://{netloc}{path}"
 
 
 # ---------------------------------------------------------------- 加密 / 鉴权
@@ -304,7 +334,10 @@ def _tls_context(verify_tls: bool) -> ssl.SSLContext:
 
 
 def _build_opener(*, verify_tls: bool, proxy: str) -> urllib.request.OpenerDirector:
-    handlers: list[Any] = [urllib.request.HTTPSHandler(context=_tls_context(verify_tls))]
+    handlers: list[Any] = [
+        _SafeRedirectHandler(),
+        urllib.request.HTTPSHandler(context=_tls_context(verify_tls)),
+    ]
     proxy = str(proxy or "").strip()
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
@@ -328,6 +361,81 @@ def _network_error(exc: BaseException, timeout: float) -> NetworkError:
     return NetworkError(f"无法连接服务器：{text}")
 
 
+def _origin_of(url: str) -> tuple[str, str, int]:
+    """返回 (scheme, host, port)，用于判断重定向是否跨源。"""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else 0
+    return scheme, (parsed.hostname or "").lower(), int(port)
+
+
+def _drop_headers(request: urllib.request.Request, names: tuple[str, ...]) -> None:
+    """按大小写不敏感的方式移除请求头。"""
+    blocked = {name.lower() for name in names}
+    request.headers = {
+        key: value for key, value in request.headers.items()
+        if key.lower() not in blocked
+    }
+    request.unredirected_hdrs = {
+        key: value for key, value in request.unredirected_hdrs.items()
+        if key.lower() not in blocked
+    }
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向时保护凭据。
+
+    urllib 默认会把请求头原样复制到重定向后的请求，跨域时 Authorization
+    会因此泄露给第三方域名。这里在跨源重定向时丢弃鉴权/会话头，并拒绝
+    HTTPS 降级到 HTTP（或重定向到非 HTTP(S) 地址）。
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_request = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if new_request is None:
+            return None
+
+        old_scheme = urllib.parse.urlsplit(req.full_url).scheme.lower()
+        new_scheme = urllib.parse.urlsplit(new_request.full_url).scheme.lower()
+        if new_scheme not in ("http", "https"):
+            raise ApiToolError(
+                f"拒绝重定向到非 HTTP(S) 地址：{new_scheme or '未知'}")
+        if old_scheme == "https" and new_scheme != "https":
+            raise ApiToolError("拒绝从 HTTPS 重定向到非 HTTPS 地址，可能泄露凭据")
+
+        try:
+            same_origin = (
+                _origin_of(req.full_url) == _origin_of(new_request.full_url))
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            _drop_headers(
+                new_request, ("Authorization", "Proxy-Authorization", "Cookie"))
+        return new_request
+
+
+def _read_limited(
+    response: Any, limit: int, *, status: int | None = None) -> bytes:
+    """分块读取响应体，超过 limit 时立即中止，避免大响应占满内存。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = response.read(_READ_CHUNK)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > limit:
+            raise ResponseFormatError(
+                f"云端响应超过大小上限（{limit} 字节），已中止读取",
+                status=status,
+            )
+    return b"".join(chunks)
+
+
 def _open(
     url: str,
     headers: dict[str, str],
@@ -347,12 +455,16 @@ def _open(
         started = time.monotonic()
         try:
             with opener.open(request, timeout=timeout) as response:
-                body = response.read()
+                code = int(response.status)
+                body = _read_limited(response, MAX_RESPONSE_BYTES, status=code)
                 elapsed = int((time.monotonic() - started) * 1000)
-                return int(response.status), body, elapsed
+                return code, body, elapsed
         except urllib.error.HTTPError as exc:
             try:
-                body = exc.read()
+                body = _read_limited(
+                    exc, MAX_RESPONSE_BYTES, status=int(exc.code))
+            except ResponseFormatError:
+                raise
             except Exception:  # noqa: BLE001
                 body = b""
             elapsed = int((time.monotonic() - started) * 1000)

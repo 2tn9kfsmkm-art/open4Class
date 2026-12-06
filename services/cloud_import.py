@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
@@ -175,7 +176,8 @@ def _parse_names(raw) -> list[str]:
     if not names:
         raise CloudImportError('云端名单是空的，无法导入')
 
-    duplicates = sorted({name for name in names if names.count(name) > 1})
+    duplicates = sorted(
+        name for name, count in Counter(names).items() if count > 1)
     if duplicates:
         shown = '、'.join(duplicates[:6]) + ('…' if len(duplicates) > 6 else '')
         raise CloudImportError(f'云端名单存在重名，无法导入：{shown}')
@@ -288,11 +290,21 @@ def _parse_onduty(raw, names: list[str]) -> dict:
         result['group_count'] = group_count
     groups = raw.get('groups')
     if isinstance(groups, dict):
-        cleaned = {
-            str(key): [str(name).strip() for name in value if str(name or '').strip()]
-            for key, value in groups.items() if isinstance(value, list)
-        }
-        cleaned = {key: value for key, value in cleaned.items() if value}
+        roster = set(names)
+        cleaned = {}
+        for key, value in groups.items():
+            if not isinstance(value, list):
+                continue
+            members = []
+            seen = set()
+            for name in value:
+                text = str(name).strip()
+                # 只保留名单里的学生：云端/表格里可能有错别字或旧成员。
+                if text and text in roster and text not in seen:
+                    seen.add(text)
+                    members.append(text)
+            if members:
+                cleaned[str(key)] = members
         if cleaned:
             result['groups'] = cleaned
     return result
