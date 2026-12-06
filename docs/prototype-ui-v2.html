@@ -54,60 +54,56 @@
     font-size: 26px;
     font-weight: 700;
     letter-spacing: 2px;
+    border-bottom: 0;
   }
 
-  /* 顶部条：与 v1.x 悬浮条同一套画法
-     整条背景就是进度条：左（已过）主题色 + 右（未过）灰，中间 2px 白分隔，16px 圆角 */
+  /* 顶部条：整条即进度。
+     左段 = 已过（主题色实色，和左边课表栏连成一片）
+     右段 = 未过（底色白，和右边学校信息区连成一片）  */
   .top-bar {
     grid-column: 2 / 4;
-    padding: 12px 16px;
     display: flex;
-    align-items: center;
+    align-items: stretch;
   }
 
   .bar {
-    position: relative;
     flex: 1;
-    height: 72px;
-    border-radius: 16px;
+    display: flex;
+    background: #FFFFFF;
+    border-radius: 0 16px 16px 0;
     overflow: hidden;
-    background: rgba(120, 120, 126, .75);
+    border-bottom: 1px solid var(--line);
   }
 
   .bar-done {
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 46%;
-    background: rgba(155, 13, 20, .8);
-  }
-
-  .bar-divider {
-    position: absolute;
-    top: 0; bottom: 0;
-    left: 46%;
-    width: 2px;
-    background: rgba(255, 255, 255, .67);
-  }
-
-  .bar-text {
-    position: relative;
-    height: 100%;
+    flex: 0 0 46%;
+    background: var(--primary);
+    color: #fff;
     display: flex;
     align-items: center;
-    gap: 18px;
-    padding: 0 24px;
-    color: #fff;
+    gap: 16px;
+    padding: 0 26px;
   }
 
-  .bar-slot { font-size: 22px; font-weight: 700; letter-spacing: 1px; }
+  .bar-rest {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 0 22px;
+    color: var(--ink-2);
+  }
+
+  .bar-slot { font-size: 21px; font-weight: 700; opacity: .9; }
   .bar-subject { font-size: 30px; font-weight: 800; }
-  .bar-time { font-size: 21px; font-variant-numeric: tabular-nums; opacity: .95; }
+  .bar-time { font-size: 20px; font-variant-numeric: tabular-nums; }
   .bar-next {
     margin-left: auto;
-    font-size: 20px;
-    padding: 6px 14px;
+    font-size: 19px;
+    padding: 7px 15px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, .16);
+    background: #F1EBE5;
+    color: var(--ink-2);
     white-space: nowrap;
   }
 
@@ -356,52 +352,79 @@
     background: var(--primary);
     color: #fff;
     display: grid;
-    grid-template-rows: 1fr auto;
+    grid-template-rows: auto 1fr auto auto;
   }
 
+  /* 时间（v1.x 侧栏顶部那块） */
+  .clock {
+    text-align: center;
+    padding: 18px 10px 10px;
+  }
+
+  .clock-time {
+    font-size: 40px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 1px;
+  }
+
+  .clock-week { font-size: 22px; opacity: .85; margin-top: 4px; }
+
   .countdowns {
-    padding: 34px 18px 0;
+    padding: 6px 18px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 46px;
+    gap: 34px;
   }
 
   .cd { text-align: center; }
 
   .cd-label {
-    font-size: 27px;          /* v1.x: 20pt */
+    font-size: 24px;          /* v1.x: 20pt */
     font-weight: 700;
     opacity: .95;
   }
 
   .cd-value {
-    font-size: 53px;          /* v1.x: 40pt */
+    font-size: 48px;          /* v1.x: 40pt */
     font-weight: 800;
     line-height: 1.15;
     font-variant-numeric: tabular-nums;
   }
 
-  .cd-unit { font-size: 27px; font-weight: 700; margin-left: 4px; }
+  .cd-unit { font-size: 24px; font-weight: 700; margin-left: 4px; }
 
-  /* v1.x：侧栏底部就是一张居中的校徽图，点击弹开始菜单 */
+  /* 设置按钮（v1.x setting_pb） */
+  .settings-btn {
+    margin: 0 16px;
+    height: 56px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .12);
+    border: 1px solid rgba(255, 255, 255, .18);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  /* 校徽（v1.x icon_l，点它弹开始菜单） */
   .logo-box {
-    padding: 14px 16px 20px;
+    padding: 12px 14px 18px;
     display: flex;
     align-items: center;
     justify-content: center;
   }
 
   .logo-img {
-    width: 86%;
-    height: auto;
-    padding: 10px 8px;
+    width: 88%;
     border-radius: 8px;
-    background: rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .1);
+    padding: 10px 6px;
     text-align: center;
-    font-size: 15px;
+    font-size: 14px;
     line-height: 1.5;
-    opacity: .95;
   }
 
   /* 右上角悬浮层预告：真正的悬浮条是独立窗口，这里只示意 */
@@ -418,14 +441,14 @@
   <!-- ① 左上：课表标题 -->
   <div class="top-left">课 表</div>
 
-  <!-- ② 中上：进度条（v1.x 画法：整条即进度，左实右灰 + 白分隔） -->
+  <!-- ② 中上：进度条（左段实色与课表栏相连，右段底色白） -->
   <div class="top-bar">
     <div class="bar">
-      <div class="bar-done"></div>
-      <div class="bar-divider"></div>
-      <div class="bar-text">
+      <div class="bar-done">
         <span class="bar-slot">第 3 节</span>
         <span class="bar-subject">语文</span>
+      </div>
+      <div class="bar-rest">
         <span class="bar-time">08:30 – 09:10 · 还剩 22 分钟</span>
         <span class="bar-next">下一节 物理 10:00</span>
       </div>
@@ -603,8 +626,13 @@
     </div>
   </div>
 
-  <!-- ⑦ 右列：倒计时 + 校标 -->
+  <!-- ⑦ 右列：时间 / 倒计时 / 设置 / 校徽（沿用 v1.x 侧栏） -->
   <div class="right-col">
+    <div class="clock">
+      <div class="clock-time">18:27:19</div>
+      <div class="clock-week">周日</div>
+    </div>
+
     <div class="countdowns">
       <div class="cd">
         <div class="cd-label">距离高考还有</div>
@@ -615,8 +643,13 @@
         <div class="cd-value">48<span class="cd-unit">天</span></div>
       </div>
     </div>
+
+    <div class="settings-btn">设 置</div>
+
     <div class="logo-box">
-      <div class="logo-img">上海市新中初级中学<br><span style="font-size:12px;opacity:.75">SHANGHAI XINZHONG JUNIOR HIGH SCHOOL</span></div>
+      <div class="logo-img">上海市新中初级中学<br>
+        <span style="font-size:11px;opacity:.7">SHANGHAI XINZHONG JUNIOR HIGH SCHOOL</span>
+      </div>
     </div>
   </div>
 
