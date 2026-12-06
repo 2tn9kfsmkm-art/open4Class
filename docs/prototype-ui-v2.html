@@ -82,6 +82,17 @@
     font-size: 20px;
     font-variant-numeric: tabular-nums;
     color: var(--ink-2);
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+  }
+
+  .next-class {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #F1EBE5;
+    color: var(--ink-2);
+    font-size: 16px;
   }
 
   .progress-track {
@@ -233,6 +244,16 @@
     gap: 20px;
   }
 
+  .picker-wrap { position: relative; flex: 1; }
+
+  /* 撒花：静态原型里用几粒彩色纸屑示意 */
+  .confetti i {
+    position: absolute;
+    width: 8px; height: 12px;
+    border-radius: 2px;
+    opacity: .9;
+  }
+
   .picker-name {
     flex: 1;
     height: 78px;
@@ -268,14 +289,17 @@
     overflow: hidden;
   }
 
+  /* 瀑布流：两列，卡片按内容高度自然排布 */
   .msg-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-auto-rows: min-content;
-    gap: 16px;
+    columns: 2;
+    column-gap: 16px;
+    overflow-y: auto;
+    padding-right: 4px;
   }
 
   .msg-card {
+    break-inside: avoid;
+    margin-bottom: 16px;
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: 14px;
@@ -302,10 +326,6 @@
     font-size: 17px;
     line-height: 1.6;
     color: var(--ink-2);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
   }
 
   .msg-foot {
@@ -386,7 +406,10 @@
     <div class="progress-wrap">
       <div class="progress-head">
         <div class="progress-title">第 3 节 · <span>语文</span></div>
-        <div class="progress-time">08:30 – 09:10 · 还剩 22 分钟</div>
+        <div class="progress-time">
+          08:30 – 09:10 · 还剩 22 分钟
+          <span class="next-class">下一节 物理 10:00</span>
+        </div>
       </div>
       <div class="progress-track"><div class="progress-fill"></div></div>
     </div>
@@ -452,7 +475,7 @@
     <div class="panel">
       <div class="panel-head">
         <div class="panel-title">应用</div>
-        <div class="panel-sub">双击图标启动</div>
+        <div class="panel-sub">图标取自程序本身</div>
       </div>
       <div class="apps">
         <div class="app-item">
@@ -492,8 +515,19 @@
         <div class="panel-sub">42 人</div>
       </div>
       <div class="picker">
-        <div class="picker-name">李昱仪</div>
-        <button class="picker-btn">开始</button>
+        <div class="picker-wrap">
+          <div class="picker-name">李昱仪</div>
+          <div class="confetti">
+            <i style="left:6%;top:-6px;background:#C9A227;transform:rotate(18deg)"></i>
+            <i style="left:18%;top:-12px;background:#C62828;transform:rotate(-24deg)"></i>
+            <i style="left:34%;top:-4px;background:#1F6FEB;transform:rotate(40deg)"></i>
+            <i style="left:52%;top:-14px;background:#2E7D32;transform:rotate(-8deg)"></i>
+            <i style="left:68%;top:-6px;background:#6A3D9A;transform:rotate(28deg)"></i>
+            <i style="left:82%;top:-11px;background:#ED6C02;transform:rotate(-34deg)"></i>
+            <i style="left:92%;top:-3px;background:#C2185B;transform:rotate(12deg)"></i>
+          </div>
+        </div>
+        <button class="picker-btn">再抽一次</button>
       </div>
     </div>
 
@@ -523,6 +557,21 @@
         <div class="msg-title">班级图书角新到 20 本书</div>
         <div class="msg-body">放在教室后墙书架，借阅请登记。看完放回原处，不要带出教室。月底统计借阅最多的同学。</div>
         <div class="msg-foot"><span>学习委员</span><span>12-04</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">冬季跑操调整通知（家长已同步）</div>
+        <div class="msg-body">从下周一开始，跑操时间调整为 7:35 集合，地点改到操场东侧。
+        请同学们穿好运动鞋，不要带挂件和钥匙，避免跑步时掉落。
+        身体不适的同学提前向体育委员报备，可以在教室自习，但不能去其他楼层走动。
+        跑操结束后按班级队列回教室，不要拥挤。</div>
+        <div class="msg-foot"><span>班主任</span><span>12-06</span></div>
+      </div>
+
+      <div class="msg-card">
+        <div class="msg-title">今天数学作业</div>
+        <div class="msg-body">练习册 P42–P44，第 7 题选做。</div>
+        <div class="msg-foot"><span>数学课代表</span><span>12-06</span></div>
       </div>
 
       <div class="msg-card">
