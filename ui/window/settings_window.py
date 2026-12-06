@@ -30,7 +30,7 @@ from config import (
 from ondutySpawn import (
     TIME_FORMAT,
     build_onduty_df, build_onduty_df_from_groups,
-    read_names, read_groups, compute_stats,
+    read_names, read_groups, compute_stats, collect_cell_problems,
     next_workday, planned_dates, week_chunks, weekday_label,
     write_sample_name_csv, write_sample_group_csv, open_file_external,
 )
@@ -427,7 +427,14 @@ class OndutySpawnWidget(SettingsWidgetBase):
         preview = '\n\n'.join(blocks) if blocks else '（没有可预览的日期）'
         more = '' if shown >= len(days) else '（只列前两周）'
 
-        counter, n_days = compute_stats(df)
+        # 统计与自检都需要职务词表/名单：职务里可能带空格，靠词表才切得准
+        jobs_vocab = [j.strip() for j in self.jobs_le.text().split(',') if j.strip()]
+        try:
+            names_vocab = shared_store().load_names()['name'].tolist()
+        except Exception:                       # noqa: BLE001
+            names_vocab = []
+
+        counter, n_days = compute_stats(df, jobs=jobs_vocab, names=names_vocab)
         stat_section = ''
         if counter:
             counts = list(counter.values())
@@ -448,10 +455,24 @@ class OndutySpawnWidget(SettingsWidgetBase):
                 f'\n\n值日统计（{len(counter)} 人，'
                 f'平均 {expected:.1f} 次/人）{warn_str}\n{lines}')
 
+        # 自检：列出与名单/职务词表对不上的单元格（多见于手改过的旧数据）
+        problems = collect_cell_problems(df, jobs=jobs_vocab, names=names_vocab)
+        problem_section = ''
+        if problems:
+            shown = problems[:5]
+            lines = '\n'.join(
+                f'  {col} 第{row + 1}行「{text}」：{msg}'
+                for col, row, text, msg in shown)
+            more = (f'\n  …… 另有 {len(problems) - len(shown)} 处'
+                    if len(problems) > len(shown) else '')
+            problem_section = (
+                '\n\n⚠ 有单元格和名单/职务对不上（可能是手改过的），'
+                f'共 {len(problems)} 处：\n{lines}{more}')
+
         self.preview_tb.setPlainText(
             f'{summary}\n'
             f'共 {n_days} 天 × {df.shape[0]} 人/天{more}\n\n'
-            f'{preview}{stat_section}'
+            f'{preview}{stat_section}{problem_section}'
         )
 
     def generate(self):

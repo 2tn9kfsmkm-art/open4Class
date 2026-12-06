@@ -34,15 +34,10 @@ def _read_csv(path: str, **kwargs):
         return None
 
 
-def _split_cell(cell: str) -> tuple[str, str]:
-    """把 "{姓名} {职务}" 拆开；姓名内部允许有空格，按最后一个空格切。"""
-    text = str(cell).strip()
-    if not text:
-        return '', ''
-    parts = text.rsplit(None, 1)
-    if len(parts) == 1:
-        return parts[0], ''
-    return parts[0], parts[1]
+def _split_cell(cell: str, jobs=None, names=None) -> tuple[str, str]:
+    """把 "{姓名} {职务}" 拆开 —— 与运行时共用 core.onduty_cell 的规则。"""
+    from core.onduty_cell import split_cell
+    return split_cell(cell, jobs=jobs, names=names)
 
 
 def read_csv_dir(csv_dir: str) -> dict:
@@ -103,7 +98,7 @@ def read_csv_dir(csv_dir: str) -> dict:
             for slot, cell in enumerate(df[col].tolist()):
                 if slot >= 5 or cell is None or pd.isna(cell):
                     continue
-                student, job = _split_cell(cell)
+                student, job = _split_cell(cell, names=result['students'])
                 if student:
                     result['onduty'].append(
                         OndutyEntry(day, slot, student, job))

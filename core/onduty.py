@@ -9,6 +9,8 @@ from datetime import timedelta
 
 import pandas as pd
 
+from core.onduty_cell import format_cell, split_cell
+
 TIME_FORMAT = '%Y-%m-%d'
 DEFAULT_JOBS = ['扫', '扫', '擦', '排', '理']
 
@@ -156,7 +158,8 @@ def build_onduty_df(start, weeks, daily, names, jobs, skip_weekend=True,
         nonlocal stu_ord
         col = []
         for k in range(daily):
-            col.append(f'{names[stu_ord % len(names)]} {effective_jobs[k]}')
+            col.append(format_cell(names[stu_ord % len(names)],
+                                   effective_jobs[k]))
             stu_ord = (stu_ord + stride) % len(names)
         return col
 
@@ -218,7 +221,8 @@ def build_onduty_df_from_groups(start, weeks, groups, jobs, skip_weekend=True,
     df = pd.DataFrame()
     for i, day in enumerate(_weekday_dates(start, weeks, skip_weekend)):
         members = groups[group_keys[i % len(group_keys)]]
-        col = [f'{m} {jobs[k % len(jobs)]}' for k, m in enumerate(members)]
+        col = [format_cell(m, jobs[k % len(jobs)])
+               for k, m in enumerate(members)]
         if len(col) < max_size:
             col += [''] * (max_size - len(col))
         df[day.strftime(TIME_FORMAT)] = col
@@ -226,14 +230,16 @@ def build_onduty_df_from_groups(start, weeks, groups, jobs, skip_weekend=True,
     return df
 
 
-def compute_stats(df):
+def compute_stats(df, *, jobs=None, names=None):
     """统计每人值日次数。
 
     Args:
         df: 值日表 DataFrame（列是日期，单元格是"{姓名} {职务}"或空）。
+        jobs: 职务词表。给出后按词表末尾匹配切分，职务含空格也不会切错。
+        names: 学生名单。给出后用来校验姓名（"曾 域"这种带空格的姓名）。
     Returns:
         ``(Counter, 天数)``。单元格为空字符串或 NaN 时跳过；
-        姓名内部允许有空格，按最后一个空格切掉职务。
+        解析规则统一走 ``core.onduty_cell.split_cell``。
     """
     from collections import Counter
     counter = Counter()
@@ -246,9 +252,30 @@ def compute_stats(df):
             s = str(cell).strip()
             if not s:
                 continue
-            name = s.rsplit(None, 1)[0] if ' ' in s else s
-            counter[name] += 1
+            name, _job = split_cell(s, jobs=jobs, names=names)
+            counter[name or s] += 1
     return counter, len(df.columns)
+
+
+def collect_cell_problems(df, *, jobs=None, names=None):
+    """列出与名单/职务词表对不上的单元格，供生成预览提示。
+
+    Returns:
+        ``[(列名, 行下标, 单元格文本, 说明), ...]``；说明为空串的不收录。
+    """
+    from core.onduty_cell import describe_problems
+    problems = []
+    for col in df.columns:
+        for row, cell in enumerate(df[col]):
+            if cell is None or pd.isna(cell):
+                continue
+            text = str(cell).strip()
+            if not text:
+                continue
+            message = describe_problems(text, jobs=jobs, names=names)
+            if message:
+                problems.append((str(col), row, text, message))
+    return problems
 
 
 def split_groups(names, count: int) -> dict:

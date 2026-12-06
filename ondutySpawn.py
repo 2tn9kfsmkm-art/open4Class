@@ -18,6 +18,7 @@ from core.onduty import (  # noqa: F401  （转出给旧调用方）
     TIME_FORMAT,
     build_onduty_df,
     build_onduty_df_from_groups,
+    collect_cell_problems,
     compute_stats,
     next_workday,
     planned_dates,
