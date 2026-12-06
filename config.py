@@ -172,6 +172,10 @@ DEFAULT_USER_SETTINGS = {
     'auto_check_update': True,
     'last_update_check': '',
     'skipped_version': '',
+    # 待办提醒：None = 还没初始化（首次运行放三条停用的模板）
+    'reminders': None,
+    'reminder_sound': False,
+    'reminders_paused': False,
 }
 
 

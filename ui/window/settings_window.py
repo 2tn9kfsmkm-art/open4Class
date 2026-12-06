@@ -36,6 +36,7 @@ from ondutySpawn import (
 )
 from services.imports import read_table, write_template
 from ui.component.touch import enable_touch_scroll
+from ui.window.reminder_settings import ReminderSettingsWidget
 from tools.SettingsWidgetBase import SettingsWidgetBase
 
 
@@ -1809,6 +1810,11 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._wrap_scroll(self.schedule_widget), '作息')
 
         self.tabs.addTab(self._wrap_scroll(self.countdown_widget), '倒计时')
+
+        self.reminder_widget = ReminderSettingsWidget(self)
+        self.reminder_widget.changed.connect(
+            lambda: self._dirty.add('reminders'))
+        self.tabs.addTab(self._wrap_scroll(self.reminder_widget), '提醒')
 
         self.app_widget = AppLinkWidget(self)
         self.app_widget.changed.connect(lambda: self._dirty.add('apps'))
