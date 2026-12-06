@@ -1,11 +1,13 @@
 import os
 from datetime import datetime
 from collections import Counter
+from functools import partial
 
 from PySide6.QtWidgets import (
     QCheckBox, QDialogButtonBox,
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QCheckBox, QToolButton,
+    QLabel, QLineEdit, QPushButton, QSpinBox, QDoubleSpinBox, QCheckBox,
+    QToolButton,
     QDateEdit, QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QFrame,
     QAbstractItemView, QHeaderView, QComboBox, QSizePolicy, QTextEdit,
@@ -1830,6 +1832,9 @@ class SettingsDialog(QDialog):
         self.general_widget.changed.connect(lambda: self._dirty.add('general'))
         self.tabs.addTab(self._wrap_scroll(self.general_widget), '通用')
 
+        self._prompting = False
+        self._install_unsaved_tracking()
+
         bottom = QHBoxLayout()
         self.saved_l = QLabel('')
         self.saved_l.setStyleSheet('color: @primary; font-size: 12pt;')
@@ -1871,11 +1876,171 @@ class SettingsDialog(QDialog):
             p.openWn_Message()
 
     def done(self, result):
-        """关闭设置（按钮 / X / Esc）都要把改动通知主窗口。
+        """关闭设置（按钮 / X / Esc）时：有未保存改动先问一句，再通知主窗口。
 
-        原来只有「关闭」按钮走 accept() 才会 emit changed —— 用右上角 X 关闭时
-        主窗口收不到通知，提醒引擎不会重载，表现就是"改了没反应"。
+        `_dirty` 记录的是「本次会话里保存过的页签」，用来让主窗口刷新；
+        「有没有未保存的改动」是另一回事，用页签的界面快照比对得出。
         """
+        if not self._prompting:
+            pending = self.dirty_tabs()
+            if pending:
+                choice = QMessageBox.question(
+                    self, '还有改动没保存',
+                    '这些页签的改动还没保存：\n\n　' + '、'.join(pending) + '\n\n'
+                    '要保存后关闭吗？',
+                    QMessageBox.StandardButton.Save
+                    | QMessageBox.StandardButton.Discard
+                    | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Save)
+                if choice == QMessageBox.StandardButton.Cancel:
+                    return
+                if choice == QMessageBox.StandardButton.Save:
+                    self._prompting = True
+                    try:
+                        if not self._save_pending(pending):
+                            return          # 某个页签保存失败，停在那一页
+                    finally:
+                        self._prompting = False
+        self._finish_close(result)
+
+    # ---------- 未保存改动 ----------
+    def _tab_widgets(self):
+        return {
+            '值日生生成': self.onduty_widget,
+            '名单': self.stu_widget,
+            '课程': self.course_widget,
+            '作息': self.schedule_widget,
+            '倒计时': self.countdown_widget,
+            '提醒': self.reminder_widget,
+            '应用链接': self.app_widget,
+            '消息': self.message_tab,
+            '通用': self.general_widget,
+        }
+
+    @staticmethod
+    def _view_cells(view):
+        """把一个视图里的可见内容读成字符串列表；读不到返回 None。
+
+        QListWidget / QTableWidget 的底层 model 在 PySide6 里没有公开
+        columnCount()（会报"private method"），所以走控件自己的接口。
+        """
+        cells = []
+        if isinstance(view, QTableWidget):
+            for row in range(view.rowCount()):
+                for col in range(view.columnCount()):
+                    item = view.item(row, col)
+                    if item is None:
+                        cells.append('')
+                    else:
+                        cells.append(
+                            f'{item.text()}|{int(item.checkState().value)}')
+            return cells
+        if isinstance(view, QListWidget):
+            for index in range(view.count()):
+                item = view.item(index)
+                cells.append(item.text() if item is not None else '')
+            return cells
+
+        model = view.model()
+        if model is None:
+            return None
+        rows = model.rowCount()
+        cols = model.columnCount()
+        for row in range(rows):
+            for col in range(cols):
+                value = model.data(model.index(row, col),
+                                   Qt.ItemDataRole.DisplayRole)
+                cells.append('' if value is None else str(value))
+        return cells
+
+    def _signature(self, widget) -> tuple:
+        """界面当前状态的指纹：文本、数值、勾选、下拉、表格内容。"""
+        if widget is None:
+            return ()
+        parts = []
+        for child in widget.findChildren(QLineEdit):
+            parts.append(('line', child.text()))
+        for cls in (QSpinBox, QDoubleSpinBox, QDateEdit):
+            for child in widget.findChildren(cls):
+                parts.append((cls.__name__, child.text()))
+        for child in widget.findChildren(QComboBox):
+            parts.append(('combo', child.currentIndex()))
+        for child in widget.findChildren(QCheckBox):
+            parts.append(('check', child.isChecked()))
+        for view in widget.findChildren(QAbstractItemView):
+            try:
+                cells = self._view_cells(view)
+                if cells is not None:
+                    parts.append(('view', tuple(cells)))
+            except Exception as e:              # noqa: BLE001
+                # 某个视图读不出来也不能影响设置窗口打开
+                print(f'[settings] 快照读取失败: {e!r}')
+        # 通用页的主题色 / 学校图标是"待保存"状态，不在控件里，单独计入
+        for attr in ('_theme_pending', '_logo_pending', '_logo_reset'):
+            parts.append((attr, repr(getattr(widget, attr, None))))
+        return tuple(parts)
+
+    def _install_unsaved_tracking(self):
+        self._snapshots = {}
+        for name, widget in self._tab_widgets().items():
+            self._snapshots[name] = self._signature(widget)
+            if widget is None:
+                continue
+            signal = getattr(widget, 'changed', None)   # 「消息」页没有这个信号
+            if signal is not None:
+                signal.connect(partial(self._refresh_snapshot, name))
+            # 「重置」会把界面拉回库里状态，不算未保存
+            for button in widget.findChildren(QPushButton):
+                if button.text().strip().startswith('重置'):
+                    button.clicked.connect(
+                        partial(self._refresh_snapshot, name))
+
+    def _refresh_snapshot(self, name):
+        widget = self._tab_widgets().get(name)
+        if widget is not None:
+            self._snapshots[name] = self._signature(widget)
+
+    def dirty_tabs(self) -> list:
+        """哪些页签的界面和上次加载/保存时不一样。"""
+        pending = []
+        for name, widget in self._tab_widgets().items():
+            if widget is None:
+                continue
+            try:
+                if self._signature(widget) != self._snapshots.get(name):
+                    pending.append(name)
+            except Exception as e:                  # noqa: BLE001
+                print(f'[settings] 检查未保存改动失败({name}): {e!r}')
+        return pending
+
+    def _tab_index(self, widget) -> int:
+        for index in range(self.tabs.count()):
+            area = self.tabs.widget(index)
+            if area is not None and area.widget() is widget:
+                return index
+        return -1
+
+    def _save_pending(self, pending) -> bool:
+        """按页签顺序保存；有一个没保存成功就切到那一页并中止关闭。
+
+        保存成功时页签会 emit changed，快照随之刷新；被校验拦下的页签
+        快照不变，这里据此判断"没保存成功"。
+        """
+        order = sorted(pending, key=lambda name: self._tab_index(
+            self._tab_widgets().get(name)))
+        for name in order:
+            widget = self._tab_widgets().get(name)
+            if widget is None:
+                continue
+            widget.save()
+            if self._signature(widget) != self._snapshots.get(name):
+                index = self._tab_index(widget)
+                if index >= 0:
+                    self.tabs.setCurrentIndex(index)
+                return False
+        return True
+
+    def _finish_close(self, result):
         if self._dirty:
             self.changed.emit(set(self._dirty))
             self._dirty.clear()
