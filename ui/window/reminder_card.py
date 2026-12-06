@@ -1,33 +1,57 @@
 """右下角的「现在要做」清单卡片。
 
-多条提醒同时到点 → 合成一个窗口（不是一叠卡片）：逐条勾掉，清空自动关闭。
-窗口是 Qt.Tool + 无边框 + 置顶 + 不抢焦点，投影时不打断老师操作。
+设计目标：教室大屏（4K / 250–300% 缩放）后排也能看清，同时不打断投影。
 
-三种消失方式（每条独立配置）：
-
-- ``auto``：显示 N 秒后自动收起
-- ``confirm`` + ``keep``：一直留着，直到有人勾
-- ``confirm`` + ``repeat``：N 秒后先收起，隔 N 分钟再冒出来
-- ``confirm`` + ``drop``：N 秒后收起，不再提醒
+- 尺寸：宽度按屏幕比例（460–620px），行高 ≥ 76px，整体带圆角与投影
+- 字号：标题 19pt / 每项 17pt / 备注 10.5pt / 状态 10pt，随全局字号缩放
+- 勾选框自己画：28px 圆角方块 + 主题色填充，不继承全局 QSS 的小方框
+- 「全部完成」是 12.5pt 主题色按钮，不再是全局 QSS 里那个 20pt 大块
+- 多条合成一个窗口；超过 5 条内部滚动
+- 三种消失方式（每条独立）：自动收起 / 必须勾掉 / 隔一会儿再弹
 """
 
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
+    QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from core.reminder import (
     MODE_CONFIRM, UNCONFIRMED_DROP, UNCONFIRMED_REPEAT,
 )
+from ui import tokens
 
-CARD_WIDTH = 380
-MARGIN = 24
+MARGIN = 28                       # 距屏幕边缘
+SHADOW = 18                       # 给投影留的边
+HEADER_H = 62
+FOOTER_H = 60
+MAX_ROWS_VISIBLE = 5
 ROW_SECONDS = 1
 
 
+def _pt(value: float) -> str:
+    """字号跟随全局缩放（4K 下 tokens 会把整体字号降一档）。"""
+    return f'{value * tokens.current_font_scale():.1f}pt'
+
+
+def _palette():
+    c = tokens.COLORS
+    return {
+        'primary': c.get('primary', '#9B0D14'),
+        'primary_hover': c.get('primary-hover', '#8A0B12'),
+        'primary_pressed': c.get('primary-pressed', '#790910'),
+        'primary_soft': c.get('primary-soft', '#F5E8E9'),
+        'text': c.get('neutral-900', '#1A1A1A'),
+        'text_soft': c.get('neutral-650', '#666666'),
+        'line': c.get('neutral-250', '#EEEEEE'),
+        'hint': c.get('neutral-500', '#9E9E9E'),
+        'white': '#FFFFFF',
+    }
+
+
 class _Row(QFrame):
-    """一条待办：勾选框 + 备注 + 倒计时/状态。"""
+    """一条待办：大号勾选框 + 标题/备注 + 右侧状态。整行可点。"""
 
     def __init__(self, item, on_done, on_nag, parent=None):
         super().__init__(parent)
@@ -39,31 +63,56 @@ class _Row(QFrame):
         self._mode = item.get('mode')
         self._unconfirmed = item.get('unconfirmed')
         self._hidden_until = None
+        self._nagged = False
+        pal = _palette()
+
+        self.setObjectName('reminderRow')
+        self.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Minimum)
+        self.setMinimumHeight(72)       # 触屏上一行至少这么高才好点
+        self.setStyleSheet(
+            f'QFrame#reminderRow {{ background: transparent;'
+            f' border-bottom: 1px solid {pal["line"]}; }}')
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 14, 20, 14)
+        layout.setSpacing(16)
+
+        # 用可 check 的按钮而不是 QCheckBox：全局 QSS 会改 indicator 的尺寸，
+        # 30px 的方块在 4K 上会被裁成一条边（用户实测截图里只剩一个括号）。
+        self.check = QPushButton('✓')
+        self.check.setObjectName('reminderTick')
+        self.check.setCheckable(True)
+        self.check.setFixedSize(32, 32)
+        self.check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.check.toggled.connect(self._on_toggled)
+        layout.addWidget(self.check, 0, Qt.AlignmentFlag.AlignTop)
 
         text_col = QVBoxLayout()
-        text_col.setSpacing(2)
-        self.check = QCheckBox(item['title'])
-        self.check.setStyleSheet(
-            'QCheckBox { font-size: 14pt; font-weight: bold; }')
-        self.check.toggled.connect(self._on_toggled)
-        text_col.addWidget(self.check)
+        text_col.setSpacing(3)
+        self.title_l = QLabel(item['title'])
+        self.title_l.setObjectName('reminderTitle')
+        self.title_l.setWordWrap(True)
+        self.title_l.setStyleSheet(
+            f'color: {pal["primary"]}; font-size: {_pt(17)}; font-weight: bold;'
+            ' background: transparent;')
+        text_col.addWidget(self.title_l)
 
         note = item.get('note') or ''
         self.note_l = QLabel(note)
-        self.note_l.setStyleSheet('color: #666666; font-size: 10pt;')
+        self.note_l.setWordWrap(True)
+        self.note_l.setStyleSheet(
+            f'color: {pal["text_soft"]}; font-size: {_pt(10.5)};'
+            ' background: transparent;')
         self.note_l.setVisible(bool(note))
         text_col.addWidget(self.note_l)
         layout.addLayout(text_col, 1)
 
         self.state_l = QLabel('')
-        self.state_l.setStyleSheet('color: #9E9E9E; font-size: 9pt;')
         self.state_l.setAlignment(Qt.AlignmentFlag.AlignRight
                                   | Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.state_l)
+        layout.addWidget(self.state_l, 0, Qt.AlignmentFlag.AlignTop)
 
         self._timer = QTimer(self)
         self._timer.setInterval(ROW_SECONDS * 1000)
@@ -72,6 +121,12 @@ class _Row(QFrame):
         self._refresh_state()
 
     # ---------- 交互 ----------
+    def mousePressEvent(self, event):
+        """整行可点：触屏上不用精准点那个小方块。"""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.check.toggle()
+        super().mousePressEvent(event)
+
     def _on_toggled(self, checked):
         if checked:
             self._timer.stop()
@@ -79,9 +134,9 @@ class _Row(QFrame):
 
     def _on_tick(self):
         if self._hidden_until is not None:
-            return                                  # 正在「隔一会儿再弹」的等待期
-        if self._mode == MODE_CONFIRM and self._unconfirmed != UNCONFIRMED_DROP \
-                and self._unconfirmed != UNCONFIRMED_REPEAT:
+            return                                  # 「隔一会儿再弹」的等待期
+        if self._mode == MODE_CONFIRM and self._unconfirmed not in (
+                UNCONFIRMED_DROP, UNCONFIRMED_REPEAT):
             return                                  # 必须勾掉且一直留：不倒数
         self._remaining -= ROW_SECONDS
         self._refresh_state()
@@ -92,17 +147,15 @@ class _Row(QFrame):
                 self._start_repeat_wait()
             else:                                   # drop
                 self._timer.stop()
-                self._on_done(self.key, nagged=False)
+                self._on_done(self.key)
             return
         self._timer.stop()                          # auto
-        self._on_done(self.key, nagged=False)
+        self._on_done(self.key)
 
     def _start_repeat_wait(self):
-        """收起一会儿，时间到了再冒出来（并让上层再响一次）。"""
         self.setVisible(False)
-        self.state_l.setText('稍后再提醒')
-        delay = int(self.item.get('retry_minutes') or 2) * 60 * 1000
         self._hidden_until = True
+        delay = int(self.item.get('retry_minutes') or 2) * 60 * 1000
         QTimer.singleShot(delay, self._resurface)
 
     def _resurface(self):
@@ -115,22 +168,60 @@ class _Row(QFrame):
 
     # ---------- 显示 ----------
     def _refresh_state(self):
+        pal = _palette()
         if self._mode == MODE_CONFIRM:
-            if self._unconfirmed == UNCONFIRMED_REPEAT:
-                self.state_l.setText(f'{self._remaining} 秒后收起')
-            elif self._unconfirmed == UNCONFIRMED_DROP:
-                self.state_l.setText(f'{self._remaining} 秒后收起')
+            if self._unconfirmed in (UNCONFIRMED_REPEAT, UNCONFIRMED_DROP):
+                text, color, bg = f'{self._remaining} 秒后收起', pal['hint'], '#F5F5F5'
             else:
-                self.state_l.setText('待完成')
-            return
-        self.state_l.setText(f'{self._remaining} 秒')
+                text, color, bg = '待完成', '#8A6D1F', '#FBF3DC'
+        else:
+            text, color, bg = f'{self._remaining} 秒', pal['hint'], '#F5F5F5'
+        self.state_l.setText(text)
+        self.state_l.setStyleSheet(
+            f'color: {color}; background: {bg}; border-radius: 9px;'
+            f' padding: 3px 10px; font-size: {_pt(10)};')
+
+    # ---------- 样式（每次显示时同步主题色） ----------
+    def apply_style(self):
+        pal = _palette()
+        scale = tokens.current_font_scale()
+        tick = max(26, int(round(32 * scale)))
+        radius = max(7, int(round(9 * scale)))
+        self.setMinimumHeight(max(64, int(round(72 * scale))))
+        self.check.setFixedSize(tick, tick)
+        self.check.setStyleSheet(f'''
+            QPushButton#reminderTick {{
+                border: 2px solid #D6D6D6;
+                border-radius: {radius}px;
+                background: {pal['white']};
+                color: transparent;
+                padding: 0; margin: 0;
+                font-size: {_pt(14)}; font-weight: bold;
+            }}
+            QPushButton#reminderTick:hover {{
+                border: 2px solid {pal['primary']};
+                background: {pal['primary_soft']};
+            }}
+            QPushButton#reminderTick:checked {{
+                border: 2px solid {pal['primary']};
+                background: {pal['primary']};
+                color: {pal['white']};
+            }}
+        ''')
+        self.title_l.setStyleSheet(
+            f'color: {pal["primary"]}; font-size: {_pt(17)}; font-weight: bold;'
+            ' background: transparent;')
+        self.note_l.setStyleSheet(
+            f'color: {pal["text_soft"]}; font-size: {_pt(10.5)};'
+            ' background: transparent;')
+        self._refresh_state()
 
 
 class ReminderCard(QWidget):
     """右下角清单窗口。"""
 
-    cleared = Signal()          # 全部处理完（窗口已隐藏）
-    nagged = Signal(dict)       # 需要再响一次（repeat 策略）
+    cleared = Signal()
+    nagged = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -142,44 +233,68 @@ class ReminderCard(QWidget):
             | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedWidth(CARD_WIDTH)
 
-        self._rows = {}                 # key -> _Row
-        self._avoid = None              # 悬浮层小窗的位置，用来避让
+        self._rows = {}
+        self._avoid = None
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(SHADOW, SHADOW, SHADOW, SHADOW)
 
         self.frame = QFrame()
-        self.frame.setObjectName('reminder-card')
-        self.frame.setStyleSheet(
-            '#reminder-card { background: #FFFFFF; border: 1px solid #E0E0E0;'
-            ' border-radius: 12px; }')
+        self.frame.setObjectName('reminderCard')
         outer.addWidget(self.frame)
 
-        self._layout = QVBoxLayout(self.frame)
-        self._layout.setContentsMargins(0, 6, 0, 8)
-        self._layout.setSpacing(0)
+        self._shadow = QGraphicsDropShadowEffect(self.frame)
+        self._shadow.setBlurRadius(34)
+        self._shadow.setOffset(0, 8)
+        self._shadow.setColor(QColor(0, 0, 0, 55))
+        self.frame.setGraphicsEffect(self._shadow)
 
+        root = QVBoxLayout(self.frame)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ---- 标题栏 ----
+        header = QHBoxLayout()
+        header.setContentsMargins(22, 18, 18, 12)
+        header.setSpacing(10)
+        self.accent = QFrame()
+        self.accent.setFixedSize(5, 22)
+        header.addWidget(self.accent)
         self.title_l = QLabel('现在要做')
-        self.title_l.setStyleSheet(
-            'font-size: 12pt; font-weight: bold; color: #9B0D14;'
-            ' padding: 6px 14px 2px 14px;')
-        self._layout.addWidget(self.title_l)
+        header.addWidget(self.title_l)
+        self.count_l = QLabel('')
+        self.count_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(self.count_l)
+        header.addStretch(1)
+        root.addLayout(header)
 
-        self._rows_box = QVBoxLayout()
+        # ---- 条目区（多则滚动）----
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet('QScrollArea { background: transparent; }')
+        holder = QWidget()
+        holder.setStyleSheet('background: transparent;')
+        self._rows_box = QVBoxLayout(holder)
+        self._rows_box.setContentsMargins(0, 0, 0, 0)
         self._rows_box.setSpacing(0)
-        self._layout.addLayout(self._rows_box)
+        self._rows_box.addStretch(1)
+        self._scroll.setWidget(holder)
+        root.addWidget(self._scroll, 1)
 
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
+        # ---- 底部 ----
+        footer = QHBoxLayout()
+        footer.setContentsMargins(20, 10, 20, 16)
         self.done_all_btn = QPushButton('全部完成')
+        self.done_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.done_all_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.done_all_btn.clicked.connect(self.dismiss_all)
-        self.done_all_btn.setStyleSheet(
-            'QPushButton { font-size: 11pt; padding: 4px 12px; }')
-        bottom.addWidget(self.done_all_btn)
-        bottom.setContentsMargins(14, 6, 14, 0)
-        self._layout.addLayout(bottom)
+        footer.addStretch(1)
+        footer.addWidget(self.done_all_btn)
+        root.addLayout(footer)
 
         self.hide()
 
@@ -204,10 +319,12 @@ class ReminderCard(QWidget):
             }
             row = _Row(item, self._remove, self.nagged.emit, self.frame)
             self._rows[key] = row
-            self._rows_box.addWidget(row)
+            self._rows_box.insertWidget(self._rows_box.count() - 1, row)
             added = True
         if added:
+            self.apply_style()
             self._retitle()
+            self._resize_card()
             self.show()
             self._place()
 
@@ -228,6 +345,50 @@ class ReminderCard(QWidget):
         if self.isVisible():
             self._place()
 
+    def apply_style(self):
+        """主题色 / 字号变化后重刷（新建卡片时也会调用）。"""
+        pal = _palette()
+        self.frame.setStyleSheet(f'''
+            QFrame#reminderCard {{
+                background: {pal['white']};
+                border-radius: 18px;
+                border: 1px solid #ECECEC;
+            }}
+        ''')
+        self.accent.setStyleSheet(
+            f'background: {pal["primary"]}; border-radius: 2px;')
+        self.title_l.setStyleSheet(
+            f'color: {pal["primary"]}; font-size: {_pt(19)}; font-weight: bold;'
+            ' background: transparent;')
+        self.count_l.setStyleSheet(
+            f'color: {pal["primary"]}; background: {pal["primary_soft"]};'
+            f' border-radius: 10px; padding: 2px 10px;'
+            f' font-size: {_pt(10.5)}; font-weight: bold;')
+        self.done_all_btn.setStyleSheet(f'''
+            QPushButton {{
+                background: {pal['primary']}; color: white;
+                border: none; border-radius: 10px;
+                padding: 9px 26px; font-size: {_pt(12.5)}; font-weight: bold;
+            }}
+            QPushButton:hover {{ background: {pal["primary_hover"]}; }}
+            QPushButton:pressed {{ background: {pal["primary_pressed"]}; }}
+        ''')
+        self._scroll.setStyleSheet(f'''
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{
+                width: 8px; background: transparent; margin: 2px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: #CCCCCC;
+                border-radius: 4px; min-height: 30px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0;
+            }}
+        ''')
+        for row in self._rows.values():
+            row.apply_style()
+
     # ---------- 内部 ----------
     def _remove(self, key, nagged=True):
         self._take(key)
@@ -242,6 +403,7 @@ class ReminderCard(QWidget):
     def _after_change(self):
         if self._rows:
             self._retitle()
+            self._resize_card()
             self._place()
             return
         self.hide()
@@ -249,16 +411,31 @@ class ReminderCard(QWidget):
 
     def _retitle(self):
         count = len(self._rows)
-        self.title_l.setText(f'现在要做（{count}）' if count > 1 else '现在要做')
+        self.title_l.setText('现在要做')
+        self.count_l.setText(f'{count} 项' if count > 1 else '')
+        self.count_l.setVisible(count > 1)
+
+    def _resize_card(self):
+        """宽度跟屏幕走；高度按实际行数算，条目多时限制高度并内部滚动。"""
+        screen = self.screen() or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        width = int(geo.width() * 0.34)
+        width = max(460, min(620, width))
+        self.setFixedWidth(width + SHADOW * 2)
+
+        visible = list(self._rows.values())[:MAX_ROWS_VISIBLE]
+        content = sum(row.sizeHint().height() for row in visible)
+        content = min(content, int(geo.height() * 0.45))
+        pad = 14                        # QScrollArea 自身吃掉的高度 + 底部留白
+        self._scroll.setFixedHeight(content + pad)
+        self.setFixedHeight(HEADER_H + content + pad + FOOTER_H + SHADOW * 2)
 
     def _place(self):
-        """右下角；如果和悬浮层小窗重叠就往上让。"""
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
             return
         geo = screen.availableGeometry()
-        self.adjustSize()
-        width, height = self.width(), self.sizeHint().height()
+        width, height = self.width(), self.height()
         x = geo.right() - width - MARGIN
         y = geo.bottom() - height - MARGIN
         mine = QRect(x, y, width, height)

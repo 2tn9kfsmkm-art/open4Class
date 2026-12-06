@@ -32,7 +32,11 @@ class TestAddAndCheck:
         card.add_items([entry('a', '擦黑板'), entry('b', '交作业')])
         assert card.row_count() == 2
         assert card.isVisible()
-        assert '（2）' in card.title_l.text()
+        assert card.count_l.text() == '2 项'
+
+    def test_single_row_hides_count_badge(self, card):
+        card.add_items([entry('a', '擦黑板')])
+        assert card.count_l.isHidden()
 
     def test_duplicate_key_is_ignored(self, card):
         card.add_items([entry('a', '擦黑板')])
@@ -110,3 +114,29 @@ class TestPlacement:
         bottom_right = QRect(card.x(), card.y(), card.width(), card.height())
         card.set_avoid_rect(bottom_right)
         assert card.y() < bottom_right.y()
+
+
+class TestLooks:
+    """尺寸与配色：教室大屏后排要看得清，且跟随主题色。"""
+
+    def test_card_is_wide_enough(self, card, qtbot):
+        card.add_items([entry('a', '擦黑板')])
+        assert card.width() >= 460            # 太小会变成桌面小挂件
+
+    def test_row_is_tall_enough_for_touch(self, card, qtbot):
+        card.add_items([entry('a', '擦黑板')])
+        assert card._rows['a'].minimumHeight() >= 64
+
+    def test_item_title_follows_theme_color(self, qtbot):
+        from ui import tokens
+        original = tokens.COLORS['primary']
+        try:
+            tokens.set_primary('#1F6FEB')
+            card = ReminderCard()
+            qtbot.addWidget(card)
+            card.add_items([entry('a', '擦黑板')])
+            sheet = card._rows['a'].title_l.styleSheet().lower()
+            assert '#1f6feb' in sheet
+        finally:
+            tokens.set_primary(original)
+            card.deleteLater()
