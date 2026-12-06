@@ -10,7 +10,7 @@ QFrame#v2TopBar {
     border-bottom: 1px solid @v2-line;
 }
 QLabel#v2ProgressTitle {
-    font-size: @font-h2;
+    font-size: @font-h1;
     font-weight: bold;
     color: @neutral-900;
 }

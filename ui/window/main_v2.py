@@ -353,7 +353,7 @@ class MainV2(QWidget):
         head.setFixedHeight(self._px(96))
         head.setAutoFillBackground(False)
         head.setStyleSheet('color: white; background: transparent;'
-                           ' font-size: 26px; font-weight: bold;'
+                           f' font-size: {self._px(32)}px; font-weight: bold;'
                            ' letter-spacing: 2px;')
         box.addWidget(head)
 
@@ -693,22 +693,19 @@ class MainV2(QWidget):
             idx.setObjectName('v2PeriodIdx')
             name = QLabel(course)
             name.setObjectName('v2PeriodName')
-            t = QLabel(f'{times[i][0]} – {times[i][1]}' if i < len(times) else '')
-            t.setObjectName('v2PeriodTime')
             text_color = current_text if is_current else '#FFFFFF'
             sub_color = current_text if is_current else 'rgba(255, 255, 255, 184)'
-            for lbl, color in ((idx, sub_color), (name, text_color), (t, sub_color)):
+            for lbl, color in ((idx, sub_color), (name, text_color)):
                 # 让双击落在卡片本身，而不是被 QLabel 吃掉
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 lbl.setStyleSheet(f'color: {color}; background: transparent;')
                 v.addWidget(lbl)
-            # 用 fontMetrics 直接算行高：sizeHint 在 QSS 字体尚未 polish 时会偏小，
-            # 高分屏上就会三行字叠在一起。
-            for lbl in (idx, name, t):
+            # 课程卡只保留「第 N 节 + 课程名」，不显示时间段。
+            for lbl in (idx, name):
                 lbl.ensurePolished()
             frame.setMinimumHeight(
-                sum(lbl.fontMetrics().height() for lbl in (idx, name, t))
-                + 2 * v.spacing() + 12)
+                sum(lbl.fontMetrics().height() for lbl in (idx, name))
+                + v.spacing() + 12)
             frame.setToolTip('双击调整这一天的课表')
 
             # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
