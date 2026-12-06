@@ -282,7 +282,7 @@ class MainV2(QWidget):
         self.progress = QProgressBar()
         self.progress.setObjectName('v2Progress')
         self.progress.setTextVisible(False)
-        self.progress.setRange(0, 1000)
+        self.progress.setRange(0, 100)      # _lesson_window 返回的是 0-100 百分比
         box.addWidget(self.progress)
 
         grid.addWidget(bar, 0, 1, 1, 2)

@@ -207,6 +207,26 @@ class TestStartMenuAnchor:
         assert shown['height'] == side.height() - (logo.height() + 24)
 
 
+class TestProgressBar:
+    def test_range_matches_percentage(self, v2):
+        assert v2.progress.minimum() == 0
+        assert v2.progress.maximum() == 100
+
+    def test_value_moves_inside_current_lesson(self, v2):
+        from datetime import datetime, timedelta
+
+        now = datetime.now()
+        start = (now - timedelta(minutes=10)).strftime('%H:%M')
+        end = (now + timedelta(minutes=10)).strftime('%H:%M')
+        v2.main._today_lesson_times = lambda: [(start, end)]
+        v2.main._today_courses = lambda: ['语文']
+
+        v2._refresh_progress()
+
+        assert '语文' in v2.progress_title.text()
+        assert 35 <= v2.progress.value() <= 65      # 大约走到一半
+
+
 class TestSettingsLiveRefresh:
     """设置页保存后必须直接调用到主窗口的换肤/换图标，不能等重启。"""
 
