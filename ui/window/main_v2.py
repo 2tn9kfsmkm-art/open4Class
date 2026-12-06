@@ -1,0 +1,694 @@
+"""v2 主界面：四栏布局。
+
+设计要点（与 docs/prototype-ui-v2.html 对应）：
+
+    ┌───────┬──────────────┬──────────────┬──────────┐
+    │       │ 进度条        │              │ 学校/班级 │
+    │ 课表  ├──────────────┼──────────────┤ 时间/日期 │
+    │ 左栏  │ 值日/应用/点名 │ 消息卡片      │ 倒计时    │
+    │       │              │              │ 校徽      │
+    └───────┴──────────────┴──────────────┴──────────┘
+
+旧界面（generated `wn_Main`）的控件仍保留，只是被移进隐藏容器：
+表格的模型绑定、双击编辑、托盘、悬浮层等逻辑都不动，这样 v2 只负责"另一套外壳"，
+随时可以退回。
+
+数据来源全部复用 `Main.data`：
+    model_classlist_today → 今日课表（单列）
+    model_onduty_today    → 今日值日（单列，"姓名 职务"）
+    applications          → 应用列表（"软件链接" 列）
+    message_html          → 消息正文（HTML，暂按纯文字展示）
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from PySide6.QtCore import QFileInfo, QSize, Qt, QTimer
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from config import load_user_settings, school_logo_path
+
+MAX_COUNTDOWNS_SHOWN = 3
+
+
+# ---------------------------------------------------------------- 小工具
+def _strip_html(html: str) -> str:
+    text = re.sub(r'<(br\s*/?)[^>]*>', '\n', html or '', flags=re.I)
+    text = re.sub(r'</(p|div|h[1-6]|li)[^>]*>', '\n\n', text, flags=re.I)
+    text = re.sub(r'<[^>]+>', '', text)
+    text = (text.replace('&nbsp;', ' ').replace('&amp;', '&')
+                .replace('&lt;', '<').replace('&gt;', '>'))
+    return re.sub(r'\n{3,}', '\n\n', text).strip()
+
+
+def _letters(name: str) -> str:
+    return (name or '?').strip()[:1].upper()
+
+
+class _IconTile(QPushButton):
+    """应用图标：优先取 exe 图标，取不到用首字母色块。"""
+
+    _PALETTE = ('#2E7D32', '#C62828', '#1565C0', '#455A64',
+                '#6A3D9A', '#A0522D', '#1F3A93', '#6B7A22')
+
+    def __init__(self, name: str, path: str, index: int, parent=None):
+        super().__init__(parent)
+        self.app_name = name
+        self.setObjectName('v2App')
+        self.setToolTip(path or name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        target = path
+        if target and not target.lower().endswith(('.exe', '.lnk', '.bat', '.cmd')):
+            target = ''                      # 网址/文档不取图标
+        icon = QIcon()
+        if target:
+            try:
+                icon = QFileIconProvider().icon(QFileInfo(target))
+            except Exception:                # noqa: BLE001
+                icon = QIcon()
+
+        col = self._PALETTE[index % len(self._PALETTE)]
+        if icon.isNull():
+            pix = QPixmap(64, 64)
+            pix.fill(Qt.GlobalColor.transparent)
+            from PySide6.QtGui import QColor, QPainter, QFont
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setBrush(QColor(col))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(0, 0, 64, 64, 14, 14)
+            p.setPen(QColor('#FFFFFF'))
+            f = QFont(); f.setPointSize(22); f.setBold(True)
+            p.setFont(f)
+            p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, _letters(name))
+            p.end()
+            icon = QIcon(pix)
+        self.setIcon(icon)
+        self.setIconSize(QSize(56, 56))
+        self.setText(name)
+        self.setStyleSheet('text-align: center;')
+
+
+def _panel(title: str, sub: str = '') -> tuple[QFrame, QVBoxLayout]:
+    frame = QFrame()
+    frame.setObjectName('v2Panel')
+    box = QVBoxLayout(frame)
+    box.setContentsMargins(24, 18, 24, 18)
+    box.setSpacing(12)
+
+    head = QHBoxLayout()
+    lbl = QLabel(title)
+    lbl.setObjectName('v2PanelTitle')
+    head.addWidget(lbl)
+    head.addStretch(1)
+    if sub:
+        s = QLabel(sub)
+        s.setObjectName('v2PanelSub')
+        head.addWidget(s)
+    box.addLayout(head)
+    return frame, box
+
+
+# ---------------------------------------------------------------- 主体
+class MainV2(QWidget):
+    """把 Main 的旧控件重新编排成四栏。"""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setObjectName('v2Root')
+        self._built = False
+        self._signature = None
+
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(0)
+        grid.setColumnStretch(0, 13)
+        grid.setColumnStretch(1, 31)
+        grid.setColumnStretch(2, 37)
+        grid.setColumnStretch(3, 19)
+        grid.setRowStretch(1, 1)
+        self._grid = grid
+
+        self._build_top(grid)
+        self._build_schedule(grid)
+        self._build_middle(grid)
+        self._build_messages(grid)
+        self._build_sidebar(grid)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+        QTimer.singleShot(0, self.refresh)
+
+    # ------------------------------------------------ 布局：顶部
+    def _build_top(self, grid: QGridLayout):
+        bar = QFrame()
+        bar.setObjectName('v2TopBar')
+        bar.setFixedHeight(self._px(96))
+        box = QVBoxLayout(bar)
+        box.setContentsMargins(28, 12, 28, 12)
+        box.setSpacing(8)
+
+        head = QHBoxLayout()
+        self.progress_title = QLabel('课表')
+        self.progress_title.setObjectName('v2ProgressTitle')
+        self.progress_time = QLabel('')
+        self.progress_time.setObjectName('v2ProgressTime')
+        self.next_pill = QLabel('')
+        self.next_pill.setObjectName('v2NextPill')
+        head.addWidget(self.progress_title)
+        head.addStretch(1)
+        head.addWidget(self.progress_time)
+        head.addWidget(self.next_pill)
+        box.addLayout(head)
+
+        self.progress = QProgressBar()
+        self.progress.setObjectName('v2Progress')
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 1000)
+        box.addWidget(self.progress)
+
+        grid.addWidget(bar, 0, 1, 1, 2)
+
+    def _px(self, n: int) -> int:
+        from ui.tokens import current_font_scale
+        return max(1, int(n * current_font_scale()))
+
+    # ------------------------------------------------ 布局：左栏课表
+    def _build_schedule(self, grid: QGridLayout):
+        wrap = QWidget()
+        wrap.setObjectName('v2Schedule')
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+
+        head = QLabel('课  表')
+        head.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        head.setFixedHeight(self._px(96))
+        head.setStyleSheet('color: white; font-size: 26px; font-weight: bold;'
+                           ' letter-spacing: 2px;')
+        box.addWidget(head)
+
+        scroll = QScrollArea()
+        scroll.setObjectName('v2ScheduleScroll')
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        inner.setObjectName('v2ScheduleInner')
+        self._schedule_box = QVBoxLayout(inner)
+        self._schedule_box.setContentsMargins(12, 10, 12, 14)
+        self._schedule_box.setSpacing(8)
+        self._schedule_box.addStretch(1)
+        scroll.setWidget(inner)
+        box.addWidget(scroll, 1)
+
+        from ui.component.touch import enable_touch_scroll
+        enable_touch_scroll(scroll)
+
+        grid.addWidget(wrap, 1, 0)
+
+    # ------------------------------------------------ 布局：中左
+    def _build_middle(self, grid: QGridLayout):
+        mid = QWidget()
+        box = QVBoxLayout(mid)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+
+        # 值日
+        duty_frame, duty_box = _panel('值日生')
+        self._duty_box = duty_box
+        box.addWidget(duty_frame, 34)
+
+        # 应用
+        app_frame, app_box = _panel('应用', '双击图标即可启动')
+        self._app_box = app_box
+        box.addWidget(app_frame, 44)
+
+        # 随机点名（只留一个按钮）
+        rand_frame, rand_box = _panel('随机点名')
+        self.random_btn = QPushButton('开 始')
+        self.random_btn.setObjectName('v2Random')
+        self.random_btn.clicked.connect(self.main.openWn_random)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.random_btn)
+        rand_box.addLayout(row)
+        box.addWidget(rand_frame, 22)
+
+        grid.addWidget(mid, 1, 1)
+
+    # ------------------------------------------------ 布局：中右消息
+    def _build_messages(self, grid: QGridLayout):
+        wrap = QWidget()
+        wrap.setObjectName('v2Messages')
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(24, 18, 24, 18)
+        box.setSpacing(12)
+
+        head = QHBoxLayout()
+        title = QLabel('消息')
+        title.setObjectName('v2PanelTitle')
+        self.msg_sub = QLabel('')
+        self.msg_sub.setObjectName('v2PanelSub')
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(self.msg_sub)
+        box.addLayout(head)
+
+        scroll = QScrollArea()
+        scroll.setObjectName('v2MsgScroll')
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        inner.setObjectName('v2MsgInner')
+        self._msg_box = QVBoxLayout(inner)
+        self._msg_box.setContentsMargins(0, 0, 0, 0)
+        self._msg_box.setSpacing(10)
+        self._msg_box.addStretch(1)
+        scroll.setWidget(inner)
+        box.addWidget(scroll, 1)
+
+        from ui.component.touch import enable_touch_scroll
+        enable_touch_scroll(scroll)
+
+        grid.addWidget(wrap, 1, 2)
+
+    # ------------------------------------------------ 布局：右栏
+    def _build_sidebar(self, grid: QGridLayout):
+        side = QWidget()
+        side.setObjectName('v2Sidebar')
+        box = QVBoxLayout(side)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+
+        # 学校 / 班级（顶部一行，与右栏连成一体）
+        head = QWidget()
+        head.setFixedHeight(self._px(96))
+        hbox = QVBoxLayout(head)
+        hbox.setContentsMargins(24, 14, 24, 14)
+        hbox.setSpacing(2)
+        self.school_lbl = QLabel('')
+        self.school_lbl.setObjectName('v2School')
+        self.class_lbl = QLabel('')
+        self.class_lbl.setObjectName('v2Class')
+        hbox.addWidget(self.school_lbl)
+        hbox.addWidget(self.class_lbl)
+        box.addWidget(head)
+
+        # 日期时间
+        clock = QVBoxLayout()
+        clock.setContentsMargins(10, 18, 10, 10)
+        clock.setSpacing(0)
+        self.clock_date = QLabel('')
+        self.clock_date.setObjectName('v2ClockDate')
+        self.clock_time = QLabel('')
+        self.clock_time.setObjectName('v2ClockTime')
+        self.clock_week = QLabel('')
+        self.clock_week.setObjectName('v2ClockWeek')
+        for lbl in (self.clock_date, self.clock_time, self.clock_week):
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            clock.addWidget(lbl)
+        box.addLayout(clock)
+
+        # 倒计时
+        self._cd_box = QVBoxLayout()
+        self._cd_box.setContentsMargins(12, 10, 12, 10)
+        self._cd_box.setSpacing(26)
+        box.addLayout(self._cd_box, 1)
+
+        # 设置
+        self.settings_btn = QPushButton('设  置')
+        self.settings_btn.setObjectName('v2Settings')
+        self.settings_btn.clicked.connect(self.main.open_settings)
+        sb = QHBoxLayout()
+        sb.setContentsMargins(16, 0, 16, 12)
+        sb.addWidget(self.settings_btn)
+        box.addLayout(sb)
+
+        # 校徽（点击弹开始菜单）
+        self.logo_lbl = QLabel()
+        self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.logo_lbl.setToolTip('点击打开菜单')
+        lb = QHBoxLayout()
+        lb.setContentsMargins(12, 0, 12, 16)
+        lb.addWidget(self.logo_lbl)
+        box.addLayout(lb)
+
+        grid.addWidget(side, 0, 3, 2, 1)
+
+    # ------------------------------------------------ 刷新
+    def refresh(self):
+        try:
+            self._refresh_progress()
+            self._refresh_clock()
+            self._refresh_sidebar_text()
+            self._refresh_schedule()
+            self._refresh_duty()
+            self._refresh_apps()
+            self._refresh_countdowns()
+            self._refresh_messages()
+            self._refresh_logo()
+        except Exception as e:                   # noqa: BLE001
+            import traceback
+            print(f'[v2] refresh failed: {e!r}')
+            traceback.print_exc()
+
+    # ---- 顶部
+    def _lesson_window(self):
+        """返回 (当前节次序号, 开始时间, 结束时间, 课程名, 下一节文案, 进度%)。"""
+        main = self.main
+        try:
+            times = main._today_lesson_times() or []
+            courses = list(main._today_courses() or [])
+        except Exception:                        # noqa: BLE001
+            times, courses = [], []
+
+        now = datetime.now()
+        now_min = now.hour * 60 + now.minute
+        for idx, (start, end) in enumerate(times):
+            s = self._parse_time(start)
+            e = self._parse_time(end)
+            if not (s and e):
+                continue
+            s_min = s[0] * 60 + s[1]
+            e_min = e[0] * 60 + e[1]
+            if s_min <= now_min < e_min:
+                total = (e_min - s_min) or 1
+                past = now_min - s_min
+                pct = max(0, min(100, int(past * 100 / total)))
+                nxt = courses[idx + 1] if idx + 1 < len(courses) else ''
+                nxt_at = times[idx + 1][0] if idx + 1 < len(times) else ''
+                return idx + 1, start, end, (courses[idx] if idx < len(courses) else ''), nxt, nxt_at, pct
+        return None
+
+    @staticmethod
+    def _parse_time(text):
+        try:
+            parts = str(text).strip().replace('：', ':').split(':')
+            return int(parts[0]), int(parts[1])
+        except Exception:                        # noqa: BLE001
+            return None
+
+    def _refresh_progress(self):
+        info = self._lesson_window()
+        if not info:
+            self.progress_title.setText('课表')
+            self.progress_time.setText('当前没有进行中的课')
+            self.next_pill.setText('')
+            self.progress.setValue(0)
+            return
+        slot, start, end, subject, nxt, nxt_at, pct = info
+        self.progress_title.setText(f'第 {slot} 节 · {subject or "—"}')
+        self.progress_time.setText(f'{start} – {end}')
+        self.next_pill.setText(f'下一节 {nxt} {nxt_at}'.strip() if nxt else '今天的课已结束')
+        self.progress.setValue(pct)
+
+    # ---- 时钟
+    def _refresh_clock(self):
+        now = datetime.now()
+        week = '一二三四五六日'[now.weekday()]
+        self.clock_date.setText(f'{now.year}年{now.month:02d}月{now.day:02d}日')
+        self.clock_time.setText(now.strftime('%H:%M:%S'))
+        self.clock_week.setText(f'周{week}')
+
+    def _refresh_sidebar_text(self):
+        cfg = load_user_settings()
+        self.school_lbl.setText(cfg.get('school_name', ''))
+        self.class_lbl.setText(cfg.get('class_full_name', ''))
+
+    # ---- 课表
+    def _refresh_schedule(self):
+        main = self.main
+        try:
+            df = main.data['model_classlist_today']._df
+            courses = [str(v).strip() for v in df.iloc[:, 0].tolist()]
+        except Exception:                        # noqa: BLE001
+            return
+        try:
+            times = main._today_lesson_times() or []
+        except Exception:                        # noqa: BLE001
+            times = []
+
+        current = self._lesson_window()
+        current_slot = current[0] if current else None
+
+        sig = (tuple(courses), tuple(map(str, times)), current_slot)
+        if sig == self._signature:
+            return
+        self._signature = sig
+
+        while self._schedule_box.count() > 1:
+            item = self._schedule_box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        for i, course in enumerate(courses):
+            if not course:
+                continue
+            frame = QFrame()
+            frame.setObjectName('v2Period')
+            frame.setProperty('current', 'true' if (current_slot == i + 1) else 'false')
+            frame.setCursor(Qt.CursorShape.PointingHandCursor)
+            v = QVBoxLayout(frame)
+            v.setContentsMargins(12, 8, 12, 8)
+            v.setSpacing(2)
+
+            idx = QLabel(f'第 {i + 1} 节')
+            idx.setObjectName('v2PeriodIdx')
+            name = QLabel(course)
+            name.setObjectName('v2PeriodName')
+            t = QLabel(f'{times[i][0]} – {times[i][1]}' if i < len(times) else '')
+            t.setObjectName('v2PeriodTime')
+            for lbl in (idx, name, t):
+                v.addWidget(lbl)
+
+            frame.mouseDoubleClickEvent = (
+                lambda event: self.main.openWn_classlist())
+            self._schedule_box.insertWidget(self._schedule_box.count() - 1, frame)
+
+    # ---- 值日
+    def _refresh_duty(self):
+        main = self.main
+        try:
+            df = main.data['model_onduty_today']._df
+            rows = [str(v).strip() for v in df.iloc[:, 0].tolist()]
+        except Exception:                        # noqa: BLE001
+            return
+        rows = [r for r in rows if r and r != '暂无值日信息']
+
+        while self._duty_box.count() > 1:
+            item = self._duty_box.takeAt(1)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        for text in rows:
+            parts = text.split()
+            job, names = (parts[-1], ' '.join(parts[:-1])) if len(parts) > 1 else ('', text)
+            row = QFrame()
+            row.setObjectName('v2DutyRow')
+            h = QHBoxLayout(row)
+            h.setContentsMargins(12, 8, 12, 8)
+            h.setSpacing(12)
+            jl = QLabel(job or '·')
+            jl.setObjectName('v2Job')
+            jl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            nl = QLabel(names)
+            nl.setObjectName('v2DutyNames')
+            h.addWidget(jl, 0)
+            h.addWidget(nl, 1)
+            self._duty_box.addWidget(row)
+
+    # ---- 应用
+    def _refresh_apps(self):
+        main = self.main
+        try:
+            df = main.data['applications']._df
+        except Exception:                        # noqa: BLE001
+            return
+        names = [str(v) for v in df.iloc[:, 0].tolist()] if len(df) else []
+        paths = [str(v) for v in df.iloc[:, 1].tolist()] if df.shape[1] > 1 else [''] * len(names)
+        if names == getattr(self, '_app_sig', None):
+            return
+        self._app_sig = names
+
+        while self._app_box.count() > 1:
+            item = self._app_box.takeAt(1)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        grid_holder = QWidget()
+        gh = QGridLayout(grid_holder)
+        gh.setContentsMargins(0, 0, 0, 0)
+        gh.setSpacing(4)
+        for i, (name, path) in enumerate(zip(names, paths)):
+            tile = _IconTile(name, path, i)
+            tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
+            gh.addWidget(tile, i // 4, i % 4)
+        self._app_box.addWidget(grid_holder)
+
+    def _launch_app(self, name: str):
+        tv = getattr(self.main, 'applink_tv', None)
+        if tv is None or tv.model() is None:
+            return
+        model = tv.model()
+        for r in range(model.rowCount()):
+            for c in range(model.columnCount()):
+                if str(model.index(r, c).data()) == name:
+                    self.main.open_app(model.index(r, c))
+                    return
+
+    # ---- 倒计时
+    def _refresh_countdowns(self):
+        cfg = load_user_settings()
+        items = (cfg.get('countdowns') or [])[:MAX_COUNTDOWNS_SHOWN]
+        sig = tuple((c.get('label', ''), c.get('date', '')) for c in items)
+        if sig == getattr(self, '_cd_sig', None):
+            return
+        self._cd_sig = sig
+
+        while self._cd_box.count():
+            item = self._cd_box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        now = datetime.now()
+        for cd in items:
+            label = cd.get('label', '目标')
+            try:
+                target = datetime.strptime(cd.get('date', ''), '%Y-%m-%d')
+                days = (target - now).days + 1
+            except Exception:                    # noqa: BLE001
+                days = '—'
+            box = QWidget()
+            v = QVBoxLayout(box)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(0)
+            l1 = QLabel(f'距离{label}还有')
+            l1.setObjectName('v2CdLabel')
+            l1.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            line = QHBoxLayout()
+            line.setSpacing(4)
+            line.addStretch(1)
+            num = QLabel(str(days))
+            num.setObjectName('v2CdValue')
+            unit = QLabel('天')
+            unit.setObjectName('v2CdUnit')
+            line.addWidget(num)
+            line.addWidget(unit)
+            line.addStretch(1)
+            v.addWidget(l1)
+            v.addLayout(line)
+            self._cd_box.addWidget(box)
+        self._cd_box.addStretch(1)
+
+    # ---- 消息
+    def _refresh_messages(self):
+        main = self.main
+        html = ''
+        try:
+            html = main.data['message_html'] or ''
+        except Exception:                        # noqa: BLE001
+            pass
+        text = _strip_html(html)
+        if text == getattr(self, '_msg_sig', None):
+            return
+        self._msg_sig = text
+
+        while self._msg_box.count() > 1:
+            item = self._msg_box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        blocks = [b.strip() for b in re.split(r'\n{2,}', text) if b.strip()]
+        self.msg_sub.setText(f'{len(blocks)} 条' if blocks else '暂无')
+        for block in blocks[:12]:
+            card = QFrame()
+            card.setObjectName('v2MsgCard')
+            v = QVBoxLayout(card)
+            v.setContentsMargins(16, 12, 16, 12)
+            v.setSpacing(6)
+            lines = block.splitlines()
+            title = lines[0][:60] if lines else ''
+            body = '\n'.join(lines[1:])[:220]
+            t = QLabel(title)
+            t.setObjectName('v2MsgTitle')
+            t.setWordWrap(True)
+            v.addWidget(t)
+            if body:
+                b = QLabel(body)
+                b.setObjectName('v2MsgBody')
+                b.setWordWrap(True)
+                v.addWidget(b)
+            card.mouseDoubleClickEvent = (
+                lambda event: self.main.openWn_Message())
+            self._msg_box.insertWidget(self._msg_box.count() - 1, card)
+
+    # ---- 校徽
+    def _refresh_logo(self):
+        if getattr(self, '_logo_done', False):
+            return
+        self._logo_done = True
+        pix = QPixmap(school_logo_path())
+        if pix.isNull():
+            return
+        width = max(80, self.width() // 5 - 24)
+        self.logo_lbl.setPixmap(pix.scaledToWidth(
+            width, Qt.TransformationMode.SmoothTransformation))
+        self.logo_lbl.mousePressEvent = (
+            lambda event: self.main.open_start_menu())
+
+    # ---- 窗口尺寸变化时重算校徽宽度
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._logo_done = False
+        self._refresh_logo()
+
+
+def install_v2_layout(main):
+    """在旧界面之上盖一层 v2 四栏布局。
+
+    旧控件不销毁也不重排（模型绑定、双击编辑、托盘、悬浮层逻辑都依赖它们），
+    只是统一隐藏；v2 作为子控件铺满中央区域，尺寸跟随窗口变化。
+    这样任何一步出问题，删掉这一行调用就回到 v1 界面。
+    """
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QWidget
+
+    central = main.centralWidget()
+
+    class _Follower(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Resize:
+                v2.setGeometry(obj.rect())
+            return False
+
+    # 旧界面的直接子控件全部隐藏
+    for child in central.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+        child.hide()
+
+    v2 = MainV2(main)
+    v2.setParent(central)
+    v2.setGeometry(central.rect())
+    v2.show()
+    v2.raise_()
+
+    follower = _Follower(central)
+    central.installEventFilter(follower)
+    main._v2_follower = follower
+    main._v2 = v2
+    return v2

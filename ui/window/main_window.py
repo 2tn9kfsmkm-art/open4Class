@@ -137,6 +137,14 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
         log('app', 'main window ready')
 
+        # v2 主界面：四栏布局盖在旧界面之上（旧控件隐藏但仍工作）
+        try:
+            from ui.window.main_v2 import install_v2_layout
+            setQss(QSS_DIR + 'v2_main.qss', self)
+            install_v2_layout(self)
+        except Exception as e:                  # noqa: BLE001
+            print(f'[v2] 布局安装失败，保持 v1 界面: {e!r}')
+
         # 数据加载
         for _tv in (self.classlist_tv, self.onduty_tv, self.applink_tv):
             enable_touch_scroll(_tv)

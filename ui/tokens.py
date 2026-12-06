@@ -40,6 +40,11 @@ COLORS = {
     'warning': '#ED6C02',
     'danger': '#C62828',
     'info': '#0288D1',
+    # v2 主界面
+    'v2-paper': '#F6F2EE',
+    'v2-line': '#E2DCD5',
+    'v2-chip': '#F1EBE5',
+    'v2-track': '#ECE6E0',
     # 基础
     'white': '#FFFFFF',
 }

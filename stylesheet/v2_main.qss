@@ -1,0 +1,173 @@
+/* v2 主界面：四栏布局 */
+
+QWidget#v2Root {
+    background: @v2-paper;
+}
+
+/* ---------------- 顶部进度条 ---------------- */
+QFrame#v2TopBar {
+    background: @white;
+    border-bottom: 1px solid @v2-line;
+}
+QLabel#v2ProgressTitle {
+    font-size: @font-h2;
+    font-weight: bold;
+    color: @neutral-900;
+}
+QLabel#v2ProgressTitle span { color: @primary; }
+QLabel#v2ProgressTime {
+    font-size: @font-body;
+    color: @neutral-650;
+}
+QLabel#v2NextPill {
+    font-size: @font-body;
+    color: @neutral-650;
+    background: @v2-chip;
+    border-radius: 12px;
+    padding: 3px 12px;
+}
+QProgressBar#v2Progress {
+    height: 10px;
+    border: none;
+    border-radius: 5px;
+    background: @v2-track;
+}
+QProgressBar#v2Progress::chunk {
+    border-radius: 5px;
+    background: @primary;
+}
+
+/* ---------------- 右栏（侧栏） ---------------- */
+QWidget#v2Sidebar {
+    background: @primary;
+}
+QWidget#v2Sidebar QLabel {
+    color: @white;
+}
+QLabel#v2School {
+    font-size: @font-body;
+    color: @white;
+}
+QLabel#v2Class {
+    font-size: @font-h2;
+    font-weight: bold;
+}
+QLabel#v2ClockDate, QLabel#v2ClockTime, QLabel#v2ClockWeek {
+    font-weight: bold;
+}
+QLabel#v2ClockTime { font-size: @font-h1; }
+QLabel#v2ClockWeek { font-size: @font-h2; }
+QLabel#v2CdLabel   { font-size: @font-h2; font-weight: bold; }
+QLabel#v2CdValue   { font-size: @font-display; font-weight: bold; }
+QLabel#v2CdUnit    { font-size: @font-h2; font-weight: bold; }
+QPushButton#v2Settings {
+    color: @white;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 8px;
+    font-size: @font-h2;
+    font-weight: bold;
+    min-height: 44px;
+}
+QPushButton#v2Settings:hover { background: rgba(255, 255, 255, 0.2); }
+
+/* ---------------- 左栏：课表 ---------------- */
+QWidget#v2Schedule {
+    background: @primary;
+}
+QScrollArea#v2ScheduleScroll { background: transparent; border: none; }
+QWidget#v2ScheduleInner { background: transparent; }
+
+QFrame#v2Period {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+}
+QFrame#v2Period[current="true"] {
+    background: @white;
+    border: 1px solid @white;
+}
+QFrame#v2Period[current="true"] QLabel { color: @primary-deep; }
+
+QLabel#v2PeriodIdx  { font-size: @font-body; color: rgba(255,255,255,0.72); }
+QLabel#v2PeriodName { font-size: @font-h2; font-weight: bold; }
+QLabel#v2PeriodTime { font-size: @font-body; color: rgba(255,255,255,0.72); }
+
+/* ---------------- 中左：值日 / 应用 / 点名 ---------------- */
+QFrame#v2Panel {
+    background: transparent;
+    border-bottom: 1px solid @v2-line;
+}
+QLabel#v2PanelTitle { font-size: @font-h2; font-weight: bold; color: @neutral-900; }
+QLabel#v2PanelSub   { font-size: @font-body; color: @neutral-500; }
+
+QFrame#v2DutyRow {
+    background: @white;
+    border: 1px solid @v2-line;
+    border-radius: 8px;
+}
+QLabel#v2Job {
+    background: @primary;
+    color: @white;
+    border-radius: 6px;
+    font-size: @font-h2;
+    font-weight: bold;
+    min-width: 46px;
+    padding: 2px 8px;
+}
+QLabel#v2DutyNames { font-size: @font-h2; font-weight: bold; color: @neutral-900; }
+
+QPushButton#v2App {
+    background: transparent;
+    border: none;
+    color: @neutral-650;
+    font-size: @font-body;
+    min-width: 96px;
+    padding: 4px 2px;
+}
+QPushButton#v2App:hover { background: @v2-chip; border-radius: 8px; }
+
+QPushButton#v2Random {
+    background: @primary;
+    color: @white;
+    border: none;
+    border-radius: 10px;
+    font-size: @font-h2;
+    font-weight: bold;
+    min-height: 56px;
+    padding: 0 26px;
+}
+QPushButton#v2Random:hover { background: @primary-hover; }
+
+/* ---------------- 中右：消息 ---------------- */
+QWidget#v2Messages { background: @v2-paper; }
+QScrollArea#v2MsgScroll { background: transparent; border: none; }
+QWidget#v2MsgInner { background: transparent; }
+
+QLabel#v2MsgGroup {
+    font-size: @font-body;
+    font-weight: bold;
+    color: @neutral-500;
+}
+QFrame#v2MsgCard {
+    background: @white;
+    border: 1px solid @v2-line;
+    border-radius: 10px;
+}
+QFrame#v2MsgCard[pinned="true"] {
+    border-left: 4px solid @primary;
+}
+QLabel#v2MsgTitle {
+    font-size: @font-h2;
+    font-weight: bold;
+    color: @neutral-900;
+}
+QFrame#v2MsgCard[pinned="true"] QLabel#v2MsgTitle { color: @primary-deep; }
+QLabel#v2MsgBody {
+    font-size: @font-body;
+    color: @neutral-650;
+}
+QLabel#v2MsgFoot {
+    font-size: @font-body;
+    color: @neutral-500;
+}
