@@ -265,25 +265,25 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if mini is None:
             return
         if getattr(mini.chip, '_dragging', False) or mini.is_holding():
-            return
+            return self._refresh_reminder_placement()
 
         if self.isMinimized():
             if not mini.is_visible():
                 self._remember_window_state()
                 log('poll', 'minimized -> show_all')
                 mini.show_all()
-            return
+            return self._refresh_reminder_placement()
 
         active = QApplication.activeWindow()
         if active is self:
             if mini.is_visible():
                 mini.hide_all()
-            return
+            return self._refresh_reminder_placement()
         if active is mini.bar or active is mini.chip:
             # 用户正在操作悬浮层本身，别收
             if not mini.is_visible():
                 mini.show_all()
-            return
+            return self._refresh_reminder_placement()
 
         # 已经显示的情况下，只要不是回到主窗口就一直留着：
         # 前面开个小窗口、点开始菜单都不该把它弄没。
@@ -291,6 +291,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 and foreground_covers_screen():
             self._remember_window_state()
             mini.show_all()
+        self._refresh_reminder_placement()
 
     # ---------- 悬浮窗数据 ----------
     def _today_lesson_times(self):
@@ -382,8 +383,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 self._remember_window_state()
                 # 用 singleShot 让窗口状态先落定，再摆悬浮窗
                 QTimer.singleShot(0, mini.show_all)
+                QTimer.singleShot(0, self._refresh_reminder_placement)
             elif mini.is_visible() and self.isActiveWindow():
                 mini.hide_all()
+                QTimer.singleShot(0, self._refresh_reminder_placement)
             return
 
         # 悬浮层的显示/隐藏交给 _poll_mini 轮询处理：
@@ -613,7 +616,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 self.reminder_card.nagged.connect(self._on_reminder_nagged)
                 self.reminder_card.item_finished.connect(
                     self._on_reminder_item_finished)
-            self.reminder_card.set_avoid_rect(self._reminder_avoid_rect())
+            self.reminder_card.set_avoid_rects(self._reminder_avoid_rects())
             self.reminder_card.add_items(items)
 
             titles = '、'.join(
@@ -668,20 +671,25 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         except Exception:                       # noqa: BLE001
             pass
 
-    def _reminder_avoid_rect(self):
-        """悬浮层此刻占的位置（右下角小方块 / 顶部条），卡片要避开。"""
+    def _reminder_avoid_rects(self):
+        """悬浮层此刻占的位置：顶条和右下角小方块分别算，不能 union。"""
         try:
             mini = self.mini
-            rects = [widget.frameGeometry() for widget in (mini.chip, mini.bar)
-                     if widget.isVisible()]
-            if not rects:
-                return None
-            rect = rects[0]
-            for extra in rects[1:]:
-                rect = rect.united(extra)
-            return rect
+            return [widget.frameGeometry()
+                    for widget in (mini.bar, mini.chip)
+                    if widget.isVisible()]
         except Exception:                       # noqa: BLE001
-            return None
+            return []
+
+    def _refresh_reminder_placement(self):
+        """悬浮层显隐/移动后，让已经显示的提醒卡片重新避让。"""
+        card = getattr(self, 'reminder_card', None)
+        if card is None:
+            return
+        try:
+            card.set_avoid_rects(self._reminder_avoid_rects())
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'重新定位卡片失败: {e!r}')
 
     def _reload_general(self):
         cfg = load_user_settings()
