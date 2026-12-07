@@ -224,10 +224,40 @@ class TestIsInstalledBuild:
         monkeypatch.setattr(updater.sys, 'executable', str(exe))
         assert updater.is_installed_build()
 
+    def test_setup_named_exe_in_install_dir_is_installed(self, monkeypatch, tmp_dir):
+        # 更新包下载后可能保留下载文件名（安装器原名），仍是安装版。
+        root = tmp_dir / 'ClassManager'
+        root.mkdir()
+        exe = root / 'ClassManager-Setup-1.2.0.exe'
+        exe.write_bytes(b'MZ')
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
+        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        assert updater.is_installed_build()
+
+    def test_any_renamed_exe_in_install_dir_is_installed(self, monkeypatch, tmp_dir):
+        # 不再有文件名白名单：安装目录里的任意 exe 名都算安装版。
+        root = tmp_dir / 'ClassManager'
+        root.mkdir()
+        exe = root / 'user-renamed-anything.exe'
+        exe.write_bytes(b'MZ')
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
+        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        assert updater.is_installed_build()
+
     def test_portable_copy_is_not_installed(self, monkeypatch, tmp_dir):
         root = tmp_dir / 'somewhere'
         root.mkdir()
         exe = root / 'ClassManager.exe'
+        exe.write_bytes(b'MZ')
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
+        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        assert not updater.is_installed_build()
+
+    def test_setup_named_exe_outside_install_dir_is_portable(self, monkeypatch, tmp_dir):
+        # 便携副本即使带着安装器文件名，也因目录不对被排除。
+        root = tmp_dir / 'somewhere'
+        root.mkdir()
+        exe = root / 'ClassManager-Setup-1.2.0.exe'
         exe.write_bytes(b'MZ')
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
         monkeypatch.setattr(updater.sys, 'executable', str(exe))

@@ -80,11 +80,12 @@ def installed_root():
 def is_installed_build():
     """是不是「装到用户目录里的正式版」——只有这种才允许自动更新。
 
-    源码运行（python main.py）和拷来拷去的便携版都会被排除。
+    唯一判定依据是「当前进程的 exe 所在目录就是安装器目标目录」
+    ``%LOCALAPPDATA%\\ClassManager``；不看 exe 文件名。更新包下载后可能
+    保留安装器原名（如 ``ClassManager-Setup-1.2.0.exe``），也可能被用户
+    重命名成任意名字，按文件名白名单判断会把安装版误判成便携版。
+    源码运行（python main.py）和拷来拷去的便携版都因目录不匹配被排除。
     """
-    exe = os.path.basename(sys.executable).lower()
-    if exe not in ('classmanager.exe', 'main.exe'):
-        return False
     root = installed_root()
     if not root:
         return False
