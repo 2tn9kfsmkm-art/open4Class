@@ -48,6 +48,13 @@ def _current_version() -> str:
     return updater.current_version()
 
 
+# ScheduleEditor 切到还没有数据的星期时，会用这个默认占位节次填满表格
+# （见 ui/component/schedule_editor.py 的 _render）。作息页的未保存指纹
+# 把"全是默认占位"的一天和"还没有数据"看成同一件事，否则只是点开某个
+# 星期、编辑器补出默认节次，就会被误判成"改了没保存"。
+_SCHEDULE_DEFAULT_SLOT = ('07:40', '08:20')
+
+
 # ============================================================
 # Tab 1：值日生生成（现有功能 + 直接编辑按钮）
 # ============================================================
@@ -1953,10 +1960,45 @@ class SettingsDialog(QDialog):
                 cells.append('' if value is None else str(value))
         return cells
 
+    @staticmethod
+    def _schedule_signature(widget) -> tuple:
+        """作息页的数据指纹：只看五个工作日的时间数据。
+
+        通用控件快照会把 ScheduleEditor 切星期时重建的单元格 QComboBox、
+        下拉弹层的 view 以及被替换下来的旧控件全部算进去，所以"只看不
+        改"也会判脏。这里改用 ScheduleEditor.collect() 的规范化数据：
+        固定周一~周五的顺序，每行转成 (开始, 结束) 字符串，不包含当前
+        星期，也不包含任何 Qt 控件层级，切换星期因此完全稳定。
+        """
+        editor = getattr(widget, 'editor', None)
+        collect = getattr(editor, 'collect', None)
+        if collect is None:
+            return ()
+        data = collect() or {}
+        # 还没点开过的星期在编辑器里是空列表，点开后才补默认节次；
+        # 默认节次的条数由编辑器创建时的行数决定。
+        default_count = getattr(editor, '_default_rows', len(data.get(1) or ()))
+        days = []
+        for weekday in range(1, 6):
+            rows = data.get(weekday)
+            if rows is None:
+                rows = data.get(str(weekday), ())
+            slots = tuple((str(start), str(end)) for start, end in rows)
+            if not slots:
+                days.append((weekday, ('default', default_count)))
+            elif all(slot == _SCHEDULE_DEFAULT_SLOT for slot in slots):
+                days.append((weekday, ('default', len(slots))))
+            else:
+                days.append((weekday, ('times', slots)))
+        return tuple(days)
+
     def _signature(self, widget) -> tuple:
         """界面当前状态的指纹：文本、数值、勾选、下拉、表格内容。"""
         if widget is None:
             return ()
+        if widget is getattr(self, 'schedule_widget', None):
+            # 作息页是动态重建的表格，通用控件快照不可用，见上面的说明
+            return self._schedule_signature(widget)
         parts = []
         for child in widget.findChildren(QLineEdit):
             parts.append(('line', child.text()))

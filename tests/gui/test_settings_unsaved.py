@@ -7,7 +7,7 @@
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
-from ui.window.settings_window import SettingsDialog
+from ui.window.settings_window import ScheduleWidget, SettingsDialog
 
 BTN = QMessageBox.StandardButton
 
@@ -22,12 +22,47 @@ def forget_edits(dlg):
         dlg._refresh_snapshot(name)
 
 
+def seed_schedule(dlg):
+    """给作息编辑器灌入五天完整数据，当作"已保存"的基线。
+
+    只改内存里的编辑器状态，不调用 save()，所以不会污染持久数据；
+    同时用例不依赖本机数据库里残留的作息数据。
+    """
+    editor = dlg.schedule_widget.editor
+    times = {}
+    for weekday in range(1, 6):
+        hour = 6 + weekday
+        times[weekday] = [(f'{hour:02d}:10', f'{hour:02d}:50')] * 6
+    editor.set_times(times)
+    editor.day_cb.setCurrentIndex(0)
+    dlg._refresh_snapshot('作息')
+
+
 @pytest.fixture
 def dialog(qtbot):
     dlg = SettingsDialog()
     qtbot.addWidget(dlg)
     dlg.show()
     yield dlg
+    dlg._prompting = True
+    dlg.close()
+
+
+@pytest.fixture
+def schedule_dialog(dialog):
+    seed_schedule(dialog)
+    yield dialog
+
+
+@pytest.fixture
+def pristine_schedule_dialog(qtbot, monkeypatch):
+    """库里没有作息/课表时刚打开的样子：只有周一渲染了默认节次。"""
+    monkeypatch.setattr(ScheduleWidget, '_load', lambda self: None)
+    dlg = SettingsDialog()
+    qtbot.addWidget(dlg)
+    dlg.show()
+    yield dlg
+    forget_edits(dlg)
     dlg._prompting = True
     dlg.close()
 
@@ -111,6 +146,122 @@ class TestClosePrompt:
         forget_edits(dialog)
 
     def test_clean_close_never_asks(self, dialog, monkeypatch):
+        asked = []
+        monkeypatch.setattr(QMessageBox, 'question',
+                            lambda *a, **k: asked.append(1) or BTN.Discard)
+        dialog.reject()
+        assert asked == []
+        assert not dialog.isVisible()
+
+
+class TestScheduleDirtyDetection:
+    """回归：作息页切星期会重建单元格控件，旧快照把控件树当数据 → 只看也脏。"""
+
+    def test_switching_weekdays_stays_clean(self, schedule_dialog, qtbot):
+        """周一→周二→周三→周一，事件循环处理后仍然不脏。"""
+        editor = schedule_dialog.schedule_widget.editor
+        for index in (1, 2, 0):
+            editor.day_cb.setCurrentIndex(index)
+            qtbot.wait(10)                       # 让旧控件/弹层 view 处理掉
+            assert '作息' not in schedule_dialog.dirty_tabs()
+
+    def test_all_weekdays_switch_stays_clean(self, schedule_dialog, qtbot):
+        editor = schedule_dialog.schedule_widget.editor
+        for index in (1, 2, 3, 4, 0):
+            editor.day_cb.setCurrentIndex(index)
+            qtbot.wait(10)
+            assert '作息' not in schedule_dialog.dirty_tabs()
+
+    def test_opening_schedule_tab_stays_clean(self, pristine_schedule_dialog, qtbot):
+        dialog = pristine_schedule_dialog
+        dialog.tabs.setCurrentIndex(dialog._tab_index(dialog.schedule_widget))
+        qtbot.wait(10)
+        assert dialog.dirty_tabs() == []
+
+    def test_never_opened_weekday_stays_clean(self, pristine_schedule_dialog, qtbot):
+        """库里没有作息时，点开没看过的星期会补默认节次，但不该算改动。"""
+        editor = pristine_schedule_dialog.schedule_widget.editor
+        for index in (1, 2, 3, 4, 0):
+            editor.day_cb.setCurrentIndex(index)
+            qtbot.wait(10)
+            assert '作息' not in pristine_schedule_dialog.dirty_tabs()
+
+    def test_editing_a_time_marks_pending_across_weekdays(
+            self, schedule_dialog, qtbot):
+        dialog = schedule_dialog
+        editor = dialog.schedule_widget.editor
+        editor.day_cb.setCurrentIndex(1)         # 周二
+        qtbot.wait(10)
+        assert '作息' not in dialog.dirty_tabs()  # 只是切到周二
+
+        combo = editor.table.cellWidget(0, 0)
+        original = combo.currentText()
+        combo.setCurrentText('23' if original != '23' else '22')
+        assert '作息' in dialog.dirty_tabs()
+
+        editor.day_cb.setCurrentIndex(0)         # 切回周一：改动仍在
+        qtbot.wait(10)
+        assert '作息' in dialog.dirty_tabs()
+        forget_edits(dialog)
+
+    def test_restoring_original_time_clears_pending(
+            self, schedule_dialog, qtbot):
+        dialog = schedule_dialog
+        editor = dialog.schedule_widget.editor
+        editor.day_cb.setCurrentIndex(1)         # 周二
+        qtbot.wait(10)
+        combo = editor.table.cellWidget(0, 0)
+        original = combo.currentText()
+        combo.setCurrentText('23' if original != '23' else '22')
+        assert '作息' in dialog.dirty_tabs()
+
+        editor.day_cb.setCurrentIndex(0)         # 切走再切回来恢复原值
+        qtbot.wait(10)
+        editor.day_cb.setCurrentIndex(1)
+        qtbot.wait(10)
+        editor.table.cellWidget(0, 0).setCurrentText(original)
+        assert dialog.dirty_tabs() == []
+        forget_edits(dialog)
+
+    def test_add_delete_and_copy_sections_mark_pending(
+            self, schedule_dialog, qtbot):
+        dialog = schedule_dialog
+        editor = dialog.schedule_widget.editor
+
+        editor.add_btn.click()                   # 加一节
+        assert '作息' in dialog.dirty_tabs()
+        forget_edits(dialog)
+
+        editor.del_btn.click()                   # 删末节
+        assert '作息' in dialog.dirty_tabs()
+        forget_edits(dialog)
+
+        editor.copy_btn.click()                  # 复制到其余四天
+        assert '作息' in dialog.dirty_tabs()
+        forget_edits(dialog)
+
+
+class TestScheduleClosePrompt:
+    def test_just_switching_days_never_asks(self, schedule_dialog, qtbot,
+                                            monkeypatch):
+        editor = schedule_dialog.schedule_widget.editor
+        for index in (1, 2, 3, 4, 0):
+            editor.day_cb.setCurrentIndex(index)
+            qtbot.wait(10)
+        asked = []
+        monkeypatch.setattr(QMessageBox, 'question',
+                            lambda *a, **k: asked.append(1) or BTN.Discard)
+        schedule_dialog.reject()
+        assert asked == []
+        assert not schedule_dialog.isVisible()
+
+    def test_empty_store_switch_then_close_never_asks(
+            self, pristine_schedule_dialog, qtbot, monkeypatch):
+        dialog = pristine_schedule_dialog
+        editor = dialog.schedule_widget.editor
+        for index in (1, 2, 3, 4, 0):
+            editor.day_cb.setCurrentIndex(index)
+            qtbot.wait(10)
         asked = []
         monkeypatch.setattr(QMessageBox, 'question',
                             lambda *a, **k: asked.append(1) or BTN.Discard)
