@@ -9,7 +9,9 @@ import copy
 
 import pytest
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QMessageBox, QSpinBox,
+)
 
 from core import reminder as R
 from ui.window import reminder_settings as mod
@@ -66,6 +68,85 @@ class TestAutoSave:
         widget._move(1)                          # 只有 3 条模板，会触发保存
         saved = [item['title'] for item in cfg['reminders']]
         assert len(saved) == 3
+
+
+class TestBeforeAfterEditing:
+    """回归：课前/课后曾经是两个页面，用户改可见页面、保存读隐藏页面。"""
+
+    def _editor(self, kind_index=0):
+        editor = ReminderEditor()
+        editor.title_le.setText('测试提醒')
+        editor.kind_cb.setCurrentIndex(kind_index)
+        return editor
+
+    @staticmethod
+    def _period_controls(editor):
+        page = editor.params.currentWidget()
+        spin = page.findChildren(QSpinBox)[0]
+        boxes = {cb.text(): cb for cb in page.findChildren(QCheckBox)}
+        return page, spin, boxes
+
+    def test_before_offset_saved_from_visible_page(self):
+        editor = self._editor(0)
+        # 故意不用 self.offset_sb，模拟用户点可见页面上的控件
+        _, spin, _ = self._period_controls(editor)
+        spin.setValue(7)
+        trigger = editor._collect()['trigger']
+        assert trigger['kind'] == R.KIND_BEFORE
+        assert trigger['offset_minutes'] == 7
+
+    def test_after_offset_still_works(self):
+        editor = self._editor(1)
+        _, spin, _ = self._period_controls(editor)
+        spin.setValue(5)
+        trigger = editor._collect()['trigger']
+        assert trigger['kind'] == R.KIND_AFTER
+        assert trigger['offset_minutes'] == 5
+
+    def test_before_periods_saved_from_visible_page(self):
+        editor = self._editor(0)
+        _, _, boxes = self._period_controls(editor)
+        boxes['全部节次'].setChecked(False)
+        for text, box in boxes.items():
+            if text != '全部节次':
+                box.setChecked(False)
+        boxes['第 2 节'].setChecked(True)
+        boxes['第 4 节'].setChecked(True)
+        trigger = editor._collect()['trigger']
+        assert trigger['periods'] == [2, 4]
+
+    def test_existing_before_reminder_roundtrip(self):
+        reminder = R.normalize_reminder({
+            'title': '课前提醒',
+            'trigger': {'kind': R.KIND_BEFORE, 'offset_minutes': 6,
+                        'periods': [2, 4]},
+        })
+        editor = ReminderEditor(reminder)
+        _, spin, boxes = self._period_controls(editor)
+        assert spin.value() == 6
+        assert boxes['第 2 节'].isChecked()
+        assert boxes['第 4 节'].isChecked()
+        trigger = editor._collect()['trigger']
+        assert trigger['offset_minutes'] == 6
+        assert trigger['periods'] == [2, 4]
+
+    def test_clock_page_is_still_separate(self):
+        editor = self._editor(2)
+        assert editor.params.currentWidget() is editor.clock_page
+        editor.times_le.setText('07:30')
+        trigger = editor._collect()['trigger']
+        assert trigger['kind'] == R.KIND_CLOCK
+        assert trigger['times'] == ['07:30']
+
+    def test_settings_widget_persists_before_offset(self, widget, cfg):
+        editor = self._editor(0)
+        _, spin, _ = self._period_controls(editor)
+        spin.setValue(9)
+        widget._items.append(editor._collect())
+        widget._autosave()
+        saved = cfg['reminders'][-1]['trigger']
+        assert saved['kind'] == R.KIND_BEFORE
+        assert saved['offset_minutes'] == 9
 
 
 class TestExpiredOnceWarning:
