@@ -239,6 +239,14 @@ class TestProgressBar:
         assert v2.progress.minimum() == 0
         assert v2.progress.maximum() == 100
 
+    def test_refresh_interval_matches_floating_window(self, v2):
+        assert v2._timer.interval() == 500
+
+    def test_progress_keeps_fractional_value(self, v2):
+        v2.progress.setValue(37.4)
+        assert abs(v2.progress._value - 37.4) < 0.01
+        assert v2.progress.value() == 37
+
     def test_value_moves_inside_current_lesson(self, v2):
         from datetime import datetime, timedelta
 

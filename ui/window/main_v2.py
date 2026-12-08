@@ -316,7 +316,7 @@ class MainV2(QWidget):
         self._build_sidebar(grid)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(500)      # 和悬浮窗一致，进度条才不会一跳一跳
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         QTimer.singleShot(0, self._apply_responsive_metrics)
@@ -765,7 +765,8 @@ class MainV2(QWidget):
         status = state.get('status')
         start, end = state.get('starts_at'), state.get('ends_at')
         pct = self._segment_progress(now, state)
-        self.progress.setValue(int(round(pct * 100)))
+        # 传浮点值：自绘进度条按真实比例画，不能提前四舍五入成整数百分比
+        self.progress.setValue(pct * 100)
 
         if status == 'lesson':
             if start and end:
