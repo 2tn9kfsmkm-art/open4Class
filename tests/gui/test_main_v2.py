@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from pandas import DataFrame
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QLabel, QTableView, QWidget
 
@@ -158,6 +158,33 @@ class TestLiveSettings:
         v2.apply_theme()
         assert v2.school_lbl.text() == '测试中学'
         assert v2.class_lbl.text() == '高一（1）班'
+
+
+class TestLayoutDetails:
+    def test_sidebar_uses_v1_width_and_centers_text(self, v2):
+        v2.refresh()
+        # v1 公式：max(260, 最长文字 + 60)，且宽度不再按 19% 拉宽
+        assert v2.sidebar.minimumWidth() >= 260
+        assert v2.sidebar.minimumWidth() == v2.sidebar.maximumWidth()
+        assert v2.school_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
+        assert v2.class_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
+
+    def test_message_add_button_opens_editor(self, v2):
+        v2.msg_add_btn.click()
+        assert v2.main.opened[-1] == ('message', None)
+
+    def test_random_row_is_compact_single_line(self, v2):
+        assert v2._rand_frame.height() <= v2._px(96)
+        v2.random_btn.click()
+        assert v2.main.opened[-1] == ('random', None)
+
+    def test_duty_grows_beyond_five_rows(self, v2):
+        v2._update_duty_layout(5)
+        five = v2._duty_frame.minimumHeight()
+        v2._update_duty_layout(8)
+        eight = v2._duty_frame.minimumHeight()
+        assert eight > five
+        assert v2._mid_box.stretch(0) > 34
 
 
 class TestStartMenuAnchor:
