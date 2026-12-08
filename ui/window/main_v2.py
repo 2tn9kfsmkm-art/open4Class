@@ -26,10 +26,12 @@ import re
 from datetime import datetime
 
 from PySide6.QtCore import QFileInfo, QModelIndex, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import (
+    QColor, QIcon, QLinearGradient, QPainter, QPixmap,
+)
 from PySide6.QtWidgets import (
     QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QToolButton,
+    QPushButton, QScrollArea, QSizePolicy, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -113,6 +115,71 @@ class _IconTile(QToolButton):
         self.setIcon(icon)
         self.setIconSize(QSize(icon_px, icon_px))
         self.setText(name)
+
+
+class _ProgressBar(QWidget):
+    """自绘进度条：和悬浮窗一样按浮点比例画，避免整数百分比一跳一跳。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._minimum = 0.0
+        self._maximum = 100.0
+        self._value = 0.0
+        self.setFixedHeight(10)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Fixed)
+
+    def setRange(self, minimum, maximum):
+        self._minimum = float(minimum)
+        self._maximum = float(maximum)
+        self.update()
+
+    def minimum(self) -> int:
+        return int(self._minimum)
+
+    def maximum(self) -> int:
+        return int(self._maximum)
+
+    def value(self) -> int:
+        return int(round(self._value))
+
+    def setValue(self, value):
+        value = max(self._minimum, min(self._maximum, float(value)))
+        if abs(value - self._value) > 1e-6:
+            self._value = value
+            self.update()
+
+    def sizeHint(self):
+        return QSize(120, self.height())
+
+    def paintEvent(self, event):
+        from ui.tokens import COLORS
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+
+        rect = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+        painter.setClipPath(clip)
+
+        painter.setBrush(QColor(COLORS['v2-track']))
+        painter.drawRect(rect)
+
+        span = self._maximum - self._minimum
+        fraction = 0.0 if span <= 0 else (self._value - self._minimum) / span
+        fraction = max(0.0, min(1.0, fraction))
+        fill_w = rect.width() * fraction
+        if fill_w > 0:
+            gradient = QLinearGradient(0, 0, rect.width(), 0)
+            gradient.setColorAt(0.0, QColor(COLORS['primary']))
+            gradient.setColorAt(1.0, QColor(COLORS['primary']).lighter(115))
+            painter.setBrush(gradient)
+            painter.drawRect(QRectF(0, 0, fill_w, rect.height()))
 
 
 def _clear_bg(widget):
@@ -279,10 +346,9 @@ class MainV2(QWidget):
         head.addWidget(self.next_pill)
         box.addLayout(head)
 
-        self.progress = QProgressBar()
+        self.progress = _ProgressBar()
         self.progress.setObjectName('v2Progress')
-        self.progress.setTextVisible(False)
-        self.progress.setRange(0, 100)      # _lesson_window 返回的是 0-100 百分比
+        self.progress.setRange(0, 100)      # _refresh_progress 传入的是 0-100 百分比
         box.addWidget(self.progress)
 
         grid.addWidget(bar, 0, 1, 1, 2)
@@ -310,6 +376,7 @@ class MainV2(QWidget):
         self._fit_sidebar_width()
 
         # 顶栏高度由真实字体尺寸决定，避免高 DPI 下 96px 装不下两行内容。
+        self.progress.setFixedHeight(max(8, self._px(12)))
         text_h = max(lbl.sizeHint().height() for lbl in (
             self.progress_title, self.progress_time, self.next_pill))
         top_h = max(self._px(96),
