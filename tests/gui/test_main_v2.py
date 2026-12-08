@@ -253,6 +253,57 @@ class TestProgressBar:
         assert '语文' in v2.progress_title.text()
         assert 35 <= v2.progress.value() <= 65      # 大约走到一半
 
+    def _freeze_time(self, monkeypatch, hh, mm=0):
+        from datetime import datetime
+
+        import ui.window.main_v2 as mod
+
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls):
+                return cls(2026, 12, 8, hh, mm, 0)
+
+        monkeypatch.setattr(mod, 'datetime', FrozenDateTime)
+        v2_times = [('08:00', '08:40'), ('08:50', '09:30')]
+        return v2_times
+
+    def test_break_shows_break_not_empty(self, v2, monkeypatch):
+        times = self._freeze_time(monkeypatch, 8, 45)
+        v2.main._today_lesson_times = lambda: times
+        v2.main._today_courses = lambda: ['语文', '数学']
+
+        v2._refresh_progress()
+
+        assert '课间' in v2.progress_title.text()
+        assert '数学' in v2.progress_title.text()
+        assert 45 <= v2.progress.value() <= 55       # 08:40–08:50 已过一半
+
+    def test_after_school_shows_finished(self, v2, monkeypatch):
+        times = self._freeze_time(monkeypatch, 10, 0)
+        v2.main._today_lesson_times = lambda: times
+        v2.main._today_courses = lambda: ['语文', '数学']
+
+        v2._refresh_progress()
+
+        assert '放学' in v2.progress_title.text()
+        assert '结束' in v2.progress_time.text()
+        assert '明天' in v2.next_pill.text()
+
+    def test_before_school_shows_first_lesson(self, v2, monkeypatch):
+        times = self._freeze_time(monkeypatch, 7, 30)
+        v2.main._today_lesson_times = lambda: times
+        v2.main._today_courses = lambda: ['语文', '数学']
+
+        v2._refresh_progress()
+
+        assert '早读前' in v2.progress_title.text()
+        assert '08:00' in v2.next_pill.text()
+
+    def test_date_is_two_lines(self, v2, monkeypatch):
+        self._freeze_time(monkeypatch, 12, 30)
+        v2._refresh_clock()
+        assert v2.clock_date.text() == '2026年\n12月08日'
+
 
 class TestSettingsLiveRefresh:
     """设置页保存后必须直接调用到主窗口的换肤/换图标，不能等重启。"""

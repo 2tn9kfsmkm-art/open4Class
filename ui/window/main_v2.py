@@ -329,19 +329,19 @@ class MainV2(QWidget):
     def _fit_sidebar_width(self):
         """右栏宽度与 v1 一致：max(260, 最长文字 + 60)，不随窗口按比例变宽。"""
         cfg = load_user_settings()
-        texts = [
-            cfg.get('school_name', ''),
-            cfg.get('class_full_name', ''),
-            self.clock_date.text() or '2026年12月06日',
-            self.clock_time.text() or '23:59:59',
-            self.clock_week.text() or '周日',
-            '距离高考还有',
+        samples = [
+            (cfg.get('school_name', ''), self.school_lbl),
+            (cfg.get('class_full_name', ''), self.class_lbl),
+            (self.clock_time.text() or '23:59:59', self.clock_time),
+            (self.clock_week.text() or '周日', self.clock_week),
+            ('距离高考还有', self.class_lbl),
         ]
+        # 日期是两行（年 / 月日），按最长一行计算宽度
+        date_text = self.clock_date.text() or '2026年\n12月06日'
+        for line in date_text.splitlines():
+            samples.append((line, self.clock_date))
         width = 0
-        for text, label in zip(
-                texts,
-                (self.school_lbl, self.class_lbl, self.clock_date,
-                 self.clock_time, self.clock_week, self.class_lbl)):
+        for text, label in samples:
             label.ensurePolished()
             width = max(width, label.fontMetrics().horizontalAdvance(text))
         width = max(260, width + 60)
@@ -681,24 +681,77 @@ class MainV2(QWidget):
             return None
 
     def _refresh_progress(self):
-        info = self._lesson_window()
-        if not info:
-            self.progress_title.setText('课表')
-            self.progress_time.setText('当前没有进行中的课')
-            self.next_pill.setText('')
-            self.progress.setValue(0)
-            return
-        slot, start, end, subject, nxt, nxt_at, pct = info
-        self.progress_title.setText(f'第 {slot} 节 · {subject or "—"}')
-        self.progress_time.setText(f'{start} – {end}')
-        self.next_pill.setText(f'下一节 {nxt} {nxt_at}'.strip() if nxt else '今天的课已结束')
-        self.progress.setValue(pct)
+        """顶部进度条与悬浮窗使用同一套状态机（上课 / 课间 / 早读前 / 放学）。"""
+        from core.schedule import describe, lesson_state
+
+        try:
+            times = self.main._today_lesson_times() or []
+            courses = list(self.main._today_courses() or [])
+        except Exception:                        # noqa: BLE001
+            times, courses = [], []
+
+        now = datetime.now()
+        state = lesson_state(now, times)
+        title, sub = describe(state, courses)
+        self.progress_title.setText(f'{title} · {sub}')
+
+        status = state.get('status')
+        start, end = state.get('starts_at'), state.get('ends_at')
+        pct = self._segment_progress(now, state)
+        self.progress.setValue(int(round(pct * 100)))
+
+        if status == 'lesson':
+            if start and end:
+                self.progress_time.setText(f'{start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
+            else:
+                self.progress_time.setText('')
+            nxt = state.get('next')
+            nxt_course = courses[nxt] if nxt is not None and nxt < len(courses) else ''
+            if nxt_course and nxt is not None and nxt < len(times):
+                self.next_pill.setText(
+                    f'下一节 {nxt_course} {times[nxt][0]}')
+            else:
+                self.next_pill.setText('今天的课已结束')
+        elif status == 'break':
+            # 课间：显示「上一节结束 ~ 下一节开始」，进度条按课间时长走
+            if start and end:
+                self.progress_time.setText(
+                    f'课间 {start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
+            else:
+                self.progress_time.setText('课间')
+            self.next_pill.setText(
+                f'{end.strftime("%H:%M")} 上课' if end else '')
+        elif status == 'before':
+            self.progress_time.setText('还没开始')
+            # before 状态下 ends_at 才是第一节课开始时间
+            self.next_pill.setText(
+                f'{end.strftime("%H:%M")} 第一节课' if end else '')
+        else:                                    # after
+            self.progress_time.setText('今天的课已结束')
+            self.next_pill.setText('明天见')
+
+    @staticmethod
+    def _segment_progress(now, state) -> float:
+        """当前时段（一节课或一个课间）已经过去的比例，和悬浮窗一致。"""
+        start, end = state.get('starts_at'), state.get('ends_at')
+        if start is None or end is None or start >= end:
+            return 0.0
+
+        def secs(value):
+            return value.hour * 3600 + value.minute * 60 + value.second
+
+        total = secs(end) - secs(start)
+        if total <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (secs(now.time()) - secs(start)) / total))
 
     # ---- 时钟
     def _refresh_clock(self):
         now = datetime.now()
         week = '一二三四五六日'[now.weekday()]
-        self.clock_date.setText(f'{now.year}年{now.month:02d}月{now.day:02d}日')
+        # 与 v1 侧栏一致：年份单独一行，月份日期一行
+        self.clock_date.setText(
+            f'{now.year}年\n{now.month:02d}月{now.day:02d}日')
         self.clock_time.setText(now.strftime('%H:%M:%S'))
         self.clock_week.setText(f'周{week}')
 
