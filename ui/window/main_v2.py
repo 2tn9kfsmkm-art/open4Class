@@ -669,7 +669,6 @@ class MainV2(QWidget):
         self.logo_lbl = QLabel()
         self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.logo_lbl.setToolTip('点击打开菜单')
         self.logo_lbl.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.logo_lbl.mousePressEvent = self._on_logo_clicked
@@ -916,8 +915,6 @@ class MainV2(QWidget):
             frame.setMinimumHeight(
                 sum(lbl.fontMetrics().height() for lbl in (idx, name))
                 + v.spacing() + 12)
-            frame.setToolTip('双击调整这一天的课表')
-
             # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
             frame.mouseDoubleClickEvent = (
                 lambda event, slot=i: self._edit_classlist(slot))
@@ -974,7 +971,6 @@ class MainV2(QWidget):
             for lbl in (jl, nl):
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             row.setCursor(Qt.CursorShape.PointingHandCursor)
-            row.setToolTip('双击调整值日生')
             row.mouseDoubleClickEvent = (
                 lambda event, row_index=len(self._duty_rows): self._edit_onduty(row_index))
             self._duty_rows.append(text)
@@ -1152,7 +1148,6 @@ class MainV2(QWidget):
         for title, body, author, when, message_id in items[:12]:
             card = QFrame()
             card.setObjectName('v2MsgCard')
-            card.setToolTip('双击编辑这条消息')
             v = QVBoxLayout(card)
             v.setContentsMargins(16, 12, 16, 12)
             v.setSpacing(6)
@@ -1202,7 +1197,6 @@ class MainV2(QWidget):
         self.logo_lbl.setPixmap(scaled)
         # 只定高度，宽度交给右栏；这样换图不会反过来把侧栏撑宽。
         self.logo_lbl.setFixedHeight(scaled.height() + 4)
-        self.logo_lbl.setToolTip('点击打开菜单')
         self._logo_key = key
 
     # ---- 窗口尺寸变化时重算布局与校徽
