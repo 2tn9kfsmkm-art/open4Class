@@ -14,9 +14,7 @@ from PySide6.QtGui import QPixmap, QIcon
 from numpy import where
 
 from windows.wn_Main import Ui_MainWindow as wn_Main
-from ui.component.dropable_table import (
-    ClickToClearFilter, QDateEditDelegate, OndutyContentDelegate,
-)
+from ui.component.dropable_table import ClickToClearFilter
 
 from ui.window.add_app_dialog import AddApp, LoadApp
 import bootstrap
@@ -25,6 +23,7 @@ from ui.component.nonmodal import SingleDialogMixin
 from ui.window.message_editor import wn_Message
 from ui.window.setup_wizard import SetupWizard
 from ui.window.table_editor import TableEditor
+from ui.window.today_onduty_editor import TodayOndutyEditor
 from ui.component.tray import TrayIcon
 from ui.tokens import COLORS
 from services.diag import log
@@ -42,7 +41,7 @@ from core.reminder import KIND_CLOCK, REPEAT_ONCE
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, save_user_settings, get_onduty_jobs, school_logo_path
+from config import load_user_settings, save_user_settings, school_logo_path
 from data.store import shared_store
 
 
@@ -64,12 +63,14 @@ def _save_today_classlist(df):
         print(f'[classlist] 保存临时课表失败: {e!r}')
 
 
-def _save_onduty_from_editor(df):
-    """值日编辑器保存后把结果写回当前存储（SQLite 模式必需，CSV 模式重复写一次无妨）。"""
-    try:
-        shared_store().save_onduty(df)
-    except Exception as e:                      # noqa: BLE001
-        print(f'[onduty] 同步到存储失败: {e!r}')
+def _save_today_onduty(df):
+    """今日值日窗口保存：只替换当天记录，未来日期一格都不动。
+
+    这里**不能**吞异常：``TableEditor.on_finish`` 靠 ``on_save`` 抛错来
+    提示「保存失败」并保持窗口打开。早先的 try/except 只打印日志，窗口
+    照样 accept，用户以为已保存，关窗后当天改动全部丢失。
+    """
+    shared_store().save_onduty_for_date(today.date(), df)
 
 
 class Main(wn_Main, SingleDialogMixin, QMainWindow):
@@ -89,6 +90,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 样式
         setQss(QSS_DIR + 'title.qss', self.title_l)
         setQss(QSS_DIR + 'tableview.qss', self.onduty_tv)
+        self.onduty_tv.setToolTip('双击调整今日值日')
         # 课表行数多（10~12 行），单元格上下内边距比其他表格再收一点，
         # 免得出现纵向滚动条
         setQss(QSS_DIR + 'tableview.qss', self.classlist_tv,
@@ -768,51 +770,23 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         self.classlist_tv.setCurrentIndex(QModelIndex())
 
     def openWn_Onduty(self, stu: QModelIndex|None = None):
+        """双击主页值日表 → 调整今日值日。
+
+        只打开"当天"这一列，保存时也只替换当天记录。未来值日的整表
+        编辑留在设置页「值日生生成 → 直接编辑未来值日」。
+        """
         if stu is None:
             return
         if self.reuse_dialog('wn_Onduty'):
             return
-        data = stu.data()
         self.onduty_tv.clearSelection()
 
-        content_delegate = lambda names: OndutyContentDelegate(names, get_onduty_jobs())
-
-        if data == '暂无值日信息':
-            dlg = TableEditor(
-                self.data['onduty_model'],
-                filter=self.data['stu_model']['name'], title='调整值日',
-                savepath='',
-                title_filter=QDateEditDelegate,
-                content_filter=content_delegate,
-                simple_show=5, default_simple=True, show_size='6x5',
-                col_min_width=220,
-                on_save=_save_onduty_from_editor)
-        else:
-            today_df = self.data['model_onduty_today']._df
-            rows = today_df.index[today_df.iloc[:, 0] == data]
-
-            onduty_df = self.data['onduty_model']._df
-            if str_date in onduty_df.columns:
-                col = int(onduty_df.columns.get_loc(str_date))
-            else:
-                col = 0
-
-            if len(rows) and col < 5:
-                selected_index = [(int(r), col) for r in rows]
-            else:
-                selected_index = None
-
-            dlg = TableEditor(
-                self.data['onduty_model'],
-                selected_index=selected_index,
-                filter=self.data['stu_model']['name'], title='调整值日',
-                savepath='',
-                title_filter=QDateEditDelegate,
-                content_filter=content_delegate,
-                simple_show=5, default_simple=True, show_size='6x5',
-                col_min_width=220,
-                on_save=_save_onduty_from_editor)
-
+        dlg = TodayOndutyEditor(
+            self.data['model_onduty_today'],
+            day=str_date,
+            names=self.data['stu_model']['name'].tolist(),
+            on_save=_save_today_onduty,
+        )
         self.track_dialog('wn_Onduty', dlg)
         dlg.finished.connect(self._after_onduty_edit)
         dlg.show()
