@@ -997,16 +997,19 @@ class MainV2(QWidget):
         self.main.openWn_Onduty(index)
 
     # ---- 应用
+    def _app_available_width(self) -> int:
+        """按中左栏的布局占比估算可用宽度。
+
+        不能读 _mid/视口宽度：应用网格本身会把内容撑宽，读回来会形成
+        “内容越算越宽 → 第三列被裁掉”的循环；窗口宽度是稳定输入。
+        """
+        base = round(self.width() * 0.26)     # 与 QGrid 的 26% 列宽一致
+        return max(160, base - 48)           # 扣掉面板左右边距
+
     def _app_columns(self, names=()) -> int:
-        """按可见宽度和应用名长度决定列数，避免长名字被挤成省略号。"""
-        viewport = getattr(self, '_mid_scroll', None)
-        base = (viewport.viewport().width() if viewport is not None
-                and viewport.viewport().width() > 0 else self._mid.width())
-        available = max(160, base - 48)      # 扣掉面板左右边距
-        metrics = self.msg_sub.fontMetrics()
-        longest = max([metrics.horizontalAdvance(str(n)) for n in names] or [0])
-        cell = max(96, min(180, longest + 12))
-        return max(2, min(4, available // cell))
+        """固定桌面式网格：一行 3 个（极窄窗口才退化为 2 个）。"""
+        available = self._app_available_width()
+        return 3 if available >= 3 * 64 else 2
 
     def _refresh_apps(self):
         main = self.main
@@ -1034,10 +1037,18 @@ class MainV2(QWidget):
         gh.setContentsMargins(0, 0, 0, 0)
         gh.setSpacing(6)
         icon_px = max(36, min(64, self._px(56)))
+        available = self._app_available_width()
+        cell_w = max(
+            56, (available - (columns - 1) * gh.horizontalSpacing()) // columns)
+        for col in range(columns):
+            gh.setColumnStretch(col, 1)
+            gh.setColumnMinimumWidth(col, cell_w)
         for i, (name, path) in enumerate(zip(names, paths)):
             tile = _IconTile(name, path, i, icon_px=icon_px)
+            tile.setFixedWidth(cell_w)       # 每格等宽，图标/文字才严格对齐
+            tile.setToolTip(name)
             tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
-            gh.addWidget(tile, i // columns, i % columns)
+            gh.addWidget(tile, i // columns, i % columns, Qt.AlignmentFlag.AlignTop)
         self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
         _fit_scroll_content(self._app_box)
         self._fit_mid_height()

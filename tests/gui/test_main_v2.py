@@ -13,7 +13,7 @@ import pytest
 from pandas import DataFrame
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel, QTableView, QWidget
+from PySide6.QtWidgets import QLabel, QTableView, QToolButton, QWidget
 
 from tools.PandasQModel import PandasQItemModel
 from ui.window.main_v2 import MainV2
@@ -168,16 +168,27 @@ class TestAppGrid:
         assert not tile.icon().isNull()
         assert tile.text() == 'WPS'
 
-    def test_columns_shrink_for_long_names(self, v2):
+    def test_three_columns_are_fixed(self, v2):
         v2.setGeometry(0, 0, 1920, 1080)
         v2._responsive_key = None
         v2._apply_responsive_metrics()
-        short = v2._app_columns(['U盘', 'WPS'])
-        long_names = ['Calculator Suite', 'DeepSeek Harness',
-                      'Visual Studio Code', 'SteamTools']
-        long = v2._app_columns(long_names)
-        assert 2 <= long <= 4
-        assert long <= short
+        assert v2._app_columns(['U盘', 'WPS']) == 3
+        assert v2._app_columns(['Calculator Suite', 'DeepSeek Harness',
+                                'Visual Studio Code']) == 3
+
+    def test_app_tiles_are_equal_width(self, v2):
+        v2.setGeometry(0, 0, 1920, 1080)
+        v2._responsive_key = None
+        v2._app_sig = None
+        v2._apply_responsive_metrics()
+        v2.refresh()
+        grid = v2.findChild(QWidget, 'v2AppGrid')
+        tiles = grid.findChildren(QToolButton)
+        assert len(tiles) == 4
+        widths = {tile.width() for tile in tiles}
+        assert len(widths) == 1                 # 等宽
+        # 第 4 个图标回到第一列，和第一个 x 相同
+        assert tiles[3].x() == tiles[0].x()
 
 
 class TestLayoutDetails:
@@ -413,7 +424,7 @@ class TestResponsive:
         ((1024, 640), 2),
         ((1366, 768), 2),
         ((1920, 1080), 3),
-        ((3840, 2160), 4),
+        ((3840, 2160), 3),
     ])
     def test_layout_stays_inside_window(self, v2, size, minimum_cols):
         width, height = size
