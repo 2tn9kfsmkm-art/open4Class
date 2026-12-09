@@ -17,7 +17,7 @@
     model_classlist_today → 今日课表（单列）
     model_onduty_today    → 今日值日（单列，"姓名 职务"）
     applications          → 应用列表（"软件链接" 列）
-    message_html          → 消息正文（HTML，暂按纯文字展示）
+    messages              → 多条消息（标题 / 内容 / 发布者 / 时间）
 """
 
 from __future__ import annotations
@@ -576,7 +576,7 @@ class MainV2(QWidget):
         self.msg_add_btn = QPushButton('＋ 新建')
         self.msg_add_btn.setObjectName('v2MsgAdd')
         self.msg_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.msg_add_btn.clicked.connect(self.main.openWn_Message)
+        self.msg_add_btn.clicked.connect(lambda: self.main.openWn_Message())
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self.msg_sub)
@@ -1113,13 +1113,31 @@ class MainV2(QWidget):
     # ---- 消息
     def _refresh_messages(self):
         main = self.main
-        html = ''
+        messages = []
         try:
-            html = main.data['message_html'] or ''
+            messages = list(main.data['messages'] or [])
         except Exception:                        # noqa: BLE001
-            pass
-        text = _strip_html(html)
-        sig = (text, self.width(), self.height())
+            messages = []
+
+        items = []
+        if messages:
+            for m in messages:
+                when = m.created_at.strftime('%Y-%m-%d %H:%M')
+                items.append((m.title, m.body, m.author, when, m.id))
+        else:
+            # 兼容旧数据/测试：只有 message_html 时按段落拆
+            html = ''
+            try:
+                html = main.data['message_html'] or ''
+            except Exception:                    # noqa: BLE001
+                pass
+            text = _strip_html(html)
+            for block in [b.strip() for b in re.split(r'\n{2,}', text) if b.strip()]:
+                lines = block.splitlines()
+                items.append((lines[0][:60] if lines else '',
+                              '\n'.join(lines[1:]), '', '', None))
+
+        sig = (tuple(items), self.width(), self.height())
         if sig == getattr(self, '_msg_sig', None):
             return
         self._msg_sig = sig
@@ -1130,31 +1148,41 @@ class MainV2(QWidget):
             if w is not None:
                 w.deleteLater()
 
-        blocks = [b.strip() for b in re.split(r'\n{2,}', text) if b.strip()]
-        self.msg_sub.setText(f'{len(blocks)} 条' if blocks else '暂无')
-        for block in blocks[:12]:
+        self.msg_sub.setText(f'{len(items)} 条' if items else '暂无')
+        for title, body, author, when, message_id in items[:12]:
             card = QFrame()
             card.setObjectName('v2MsgCard')
+            card.setToolTip('双击编辑这条消息')
             v = QVBoxLayout(card)
             v.setContentsMargins(16, 12, 16, 12)
             v.setSpacing(6)
-            lines = block.splitlines()
-            title = lines[0][:60] if lines else ''
-            body = '\n'.join(lines[1:])[:220]
-            t = QLabel(title)
+            t = QLabel(title or '（无标题）')
             t.setObjectName('v2MsgTitle')
             t.setWordWrap(True)
             t.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             v.addWidget(t)
             if body:
-                b = QLabel(body)
+                b = QLabel(body[:260])
                 b.setObjectName('v2MsgBody')
                 b.setWordWrap(True)
                 b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 v.addWidget(b)
+            meta = ' · '.join(part for part in (author, when) if part)
+            if meta:
+                mlabel = QLabel(meta)
+                mlabel.setObjectName('v2MsgMeta')
+                mlabel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                v.addWidget(mlabel)
             card.mouseDoubleClickEvent = (
-                lambda event: self.main.openWn_Message())
+                lambda event, mid=message_id: self.main.openWn_Message(mid))
             self._msg_box.insertWidget(self._msg_box.count() - 1, card)
+
+        if not items:
+            empty = QLabel('暂无消息，点右上角「＋ 新建」添加')
+            empty.setObjectName('v2MsgEmpty')
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setWordWrap(True)
+            self._msg_box.insertWidget(0, empty)
         _fit_scroll_content(self._msg_box)
 
     # ---- 校徽

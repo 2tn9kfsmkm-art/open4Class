@@ -7,12 +7,12 @@
 """
 
 import os
-from datetime import date
+from datetime import date, datetime
 
 from pandas import DataFrame
 
 from config import CLASS_WEEKDAYS, DB_PATH
-from core.models import AppEntry, OndutyEntry
+from core.models import AppEntry, MessageEntry, OndutyEntry
 from core.onduty_cell import format_cell, split_cell
 from data.sqlite_repo import SqliteRepository
 from data.store import APPS_COLUMNS, Store
@@ -171,6 +171,21 @@ class SqliteStore(Store):
             if name and path and path != 'nan':
                 apps.append(AppEntry(name, path))
         self._repo.replace_apps(apps)
+
+    # ---------------- 消息 ----------------
+    def load_messages(self) -> list[MessageEntry]:
+        return self._repo.list_messages()
+
+    def save_message(self, message_id, title: str, body: str, author: str,
+                     created_at=None) -> int:
+        stamp = created_at or datetime.now()
+        if message_id is None:
+            return self._repo.add_message(title, body, author, stamp)
+        self._repo.update_message(int(message_id), title, body, author, stamp)
+        return int(message_id)
+
+    def delete_message(self, message_id: int) -> None:
+        self._repo.delete_message(message_id)
 
     # ---------------- 生命周期 ----------------
     def close(self) -> None:

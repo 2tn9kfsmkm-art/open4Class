@@ -204,6 +204,16 @@ QLabel#v2MsgBody {
     color: @neutral-650;
     background: transparent;
 }
+QLabel#v2MsgMeta {
+    font-size: @font-small;
+    color: @neutral-500;
+    background: transparent;
+}
+QLabel#v2MsgEmpty {
+    font-size: @font-body;
+    color: @neutral-500;
+    background: transparent;
+}
 QLabel#v2MsgFoot {
     font-size: @font-body;
     color: @neutral-500;

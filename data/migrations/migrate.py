@@ -53,6 +53,7 @@ SQL_DIR = _resolve_sql_dir()
 MIGRATIONS: list[tuple[int, str, str]] = [
     (1, 'initial_schema', 'm0001_initial.sql'),
     (2, 'lesson_times', 'm0002_lesson_times.sql'),
+    (3, 'messages', 'm0003_messages.sql'),
 ]
 
 

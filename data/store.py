@@ -90,6 +90,20 @@ class Store(ABC):
     def save_apps(self, df: DataFrame) -> None:
         """整体替换应用链接。"""
 
+    # ---- 消息 ----
+    @abstractmethod
+    def load_messages(self) -> list:
+        """按发布时间倒序返回 MessageEntry 列表。"""
+
+    @abstractmethod
+    def save_message(self, message_id, title: str, body: str, author: str,
+                     created_at=None) -> int:
+        """新增（message_id=None）或修改一条消息，返回 id。"""
+
+    @abstractmethod
+    def delete_message(self, message_id: int) -> None:
+        """删除一条消息。"""
+
     # ---- 生命周期 ----
     def close(self) -> None:
         """释放资源。"""

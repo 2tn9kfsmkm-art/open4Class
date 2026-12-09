@@ -6,9 +6,9 @@
 import json
 import sqlite3
 import threading
-from datetime import date
+from datetime import date, datetime
 
-from core.models import AppEntry, OndutyEntry
+from core.models import AppEntry, MessageEntry, OndutyEntry
 from data.db import connect
 from data.migrations.migrate import apply_pending
 from data.repository import Repository
@@ -22,6 +22,22 @@ def _to_db(d: date) -> str:
 
 def _from_db(text: str) -> date:
     return date.fromisoformat(str(text))
+
+
+def _to_dt(value) -> str:
+    if isinstance(value, datetime):
+        return value.strftime('%Y-%m-%d %H:%M:%S')
+    return str(value)
+
+
+def _from_dt(text) -> datetime:
+    raw = str(text).strip()
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return datetime.now()
 
 
 def _unique(names) -> list[str]:
@@ -222,6 +238,40 @@ class SqliteRepository(Repository):
                 [(a.name, a.path, i) for i, a in enumerate(apps)],
             )
         self._write(_do)
+
+    # ---------------- 消息 ----------------
+    def list_messages(self) -> list[MessageEntry]:
+        rows = self._execute(
+            'SELECT id, title, body, author, created_at FROM messages'
+            ' ORDER BY created_at DESC, id DESC').fetchall()
+        return [MessageEntry(
+            int(r['id']), str(r['title'] or ''), str(r['body'] or ''),
+            str(r['author'] or ''), _from_dt(r['created_at'])) for r in rows]
+
+    def add_message(self, title: str, body: str, author: str,
+                    created_at) -> int:
+        stamp = _to_dt(created_at)
+
+        def _do(conn):
+            cur = conn.execute(
+                'INSERT INTO messages (title, body, author, created_at, updated_at)'
+                ' VALUES (?, ?, ?, ?, ?)',
+                (title or '', body or '', author or '', stamp, stamp))
+            return int(cur.lastrowid)
+        return self._write(_do)
+
+    def update_message(self, message_id: int, title: str, body: str,
+                       author: str, created_at) -> None:
+        stamp = _to_dt(created_at)
+        self._write(lambda conn: conn.execute(
+            'UPDATE messages SET title = ?, body = ?, author = ?,'
+            ' created_at = ?, updated_at = ? WHERE id = ?',
+            (title or '', body or '', author or '', stamp,
+             datetime.now().strftime('%Y-%m-%d %H:%M:%S'), int(message_id))))
+
+    def delete_message(self, message_id: int) -> None:
+        self._write(lambda conn: conn.execute(
+            'DELETE FROM messages WHERE id = ?', (int(message_id),)))
 
     # ---------------- 键值 ----------------
     def get_kv(self, key: str, default=None):

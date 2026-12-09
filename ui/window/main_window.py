@@ -922,12 +922,20 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         except Exception as e:                  # noqa: BLE001
             print(f'[apps] 刷新失败: {e!r}')
 
-    def openWn_Message(self):
-        dlg = wn_Message(self)
-        dlg.finished.connect(lambda _=0, d=dlg: d.deleteLater())
-        dlg.exec()
+    def openWn_Message(self, message_id=None):
+        if getattr(self, '_v2', None) is not None:
+            from ui.window.message_manager import MessageManager
+            dlg = MessageManager(self, message_id)
+            dlg.finished.connect(lambda _=0, d=dlg: d.deleteLater())
+            dlg.exec()
+        else:
+            dlg = wn_Message(self)
+            dlg.finished.connect(lambda _=0, d=dlg: d.deleteLater())
+            dlg.exec()
         self.data.load(self.data.message_chain)
         wait_all(self.data)
+        if getattr(self, '_v2', None) is not None:
+            self._v2.refresh()
 
     def open_app(self, appIndex: QModelIndex):
         appname = appIndex.data()

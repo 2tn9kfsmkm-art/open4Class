@@ -9,7 +9,7 @@
 from abc import ABC, abstractmethod
 from datetime import date
 
-from core.models import AppEntry, OndutyEntry
+from core.models import AppEntry, MessageEntry, OndutyEntry
 
 
 class Repository(ABC):
@@ -92,6 +92,25 @@ class Repository(ABC):
     @abstractmethod
     def replace_apps(self, apps: list[AppEntry]) -> None:
         """整体替换应用链接。"""
+
+    # ---------------- 消息 ----------------
+    @abstractmethod
+    def list_messages(self) -> list[MessageEntry]:
+        """按发布时间倒序返回全部消息。"""
+
+    @abstractmethod
+    def add_message(self, title: str, body: str, author: str,
+                    created_at) -> int:
+        """新增消息，返回 id。"""
+
+    @abstractmethod
+    def update_message(self, message_id: int, title: str, body: str,
+                       author: str, created_at) -> None:
+        """修改一条消息。"""
+
+    @abstractmethod
+    def delete_message(self, message_id: int) -> None:
+        """删除一条消息。"""
 
     # ---------------- 键值 ----------------
     @abstractmethod

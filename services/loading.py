@@ -1,4 +1,6 @@
+import html as html_lib
 import os
+import re
 from datetime import datetime
 
 from PySide6.QtWidgets import QHeaderView, QMessageBox, QDialog
@@ -31,6 +33,17 @@ def wait_all(pool: ChainPool):
             pool.all_done.disconnect(handler)
         except TypeError:
             pass
+
+
+def _html_to_text(raw: str) -> str:
+    """把旧版 message.html 转成纯文本，供一次性迁移成消息条目。"""
+    text = re.sub(r'(?is)<(script|style).*?</\1>', '', raw or '')
+    text = re.sub(r'(?i)<br\s*/?>|</p>|</div>|</li>|</h\d>', '\n', text)
+    text = re.sub(r'(?s)<[^>]+>', '', text)
+    text = html_lib.unescape(text).replace('\xa0', ' ')
+    text = re.sub(r'[ \t]+\n', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
 
 
 # ============================================================
@@ -290,7 +303,6 @@ class message_chain(Chain):
         super().__init__(parent, widget, name)
 
     def load(self):
-        path = FILE_DIR  # 占位，实际用 MESSAGE_DIR
         path = MESSAGE_DIR + 'message.html'
         if os.path.exists(path):
             try:
@@ -302,8 +314,28 @@ class message_chain(Chain):
         else:
             self.html = ''
 
+        self.messages = shared_store().load_messages()
+        sentinel = path + '.imported'
+        if (not self.messages and self.html.strip()
+                and not os.path.exists(sentinel)):
+            text = _html_to_text(self.html)
+            if text:
+                lines = [line for line in text.splitlines() if line.strip()]
+                title = lines[0][:60] if lines else '历史消息'
+                body = '\n'.join(lines[1:]) if len(lines) > 1 else text
+                shared_store().save_message(
+                    None, title, body, '', datetime.now())
+                self.messages = shared_store().load_messages()
+                # 老 HTML 只导入一次；保留原文件，v1 回退时仍能打开
+                try:
+                    with open(sentinel, 'w', encoding=ENCODING) as f:
+                        f.write('imported at ' + datetime.now().isoformat())
+                except OSError:
+                    pass
+
     def process(self):
-        self.emit({'message_html': self.html})
+        self.emit({'message_html': self.html,
+                   'messages': getattr(self, 'messages', [])})
 
     def play(self, widget):
         if widget is None:

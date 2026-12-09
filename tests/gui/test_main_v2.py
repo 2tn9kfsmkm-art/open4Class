@@ -204,6 +204,23 @@ class TestLayoutDetails:
         v2.msg_add_btn.click()
         assert v2.main.opened[-1] == ('message', None)
 
+    def test_message_card_shows_title_body_author_time(self, v2):
+        from datetime import datetime
+
+        from core.models import MessageEntry
+
+        v2.main.data['messages'] = [MessageEntry(
+            7, '考试通知', '明天带齐文具', '班主任',
+            datetime(2026, 12, 9, 8, 30))]
+        v2._msg_sig = None
+        v2._refresh_messages()
+
+        texts = [lbl.text() for lbl in v2.findChildren(QLabel, 'v2MsgMeta')]
+        assert any('班主任' in text and '2026-12-09 08:30' in text
+                   for text in texts)
+        assert any(lbl.text() == '考试通知'
+                   for lbl in v2.findChildren(QLabel, 'v2MsgTitle'))
+
     def test_random_row_is_compact_single_line(self, v2):
         assert v2._rand_frame.height() <= v2._px(96)
         v2.random_btn.click()
