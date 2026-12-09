@@ -3,13 +3,13 @@
 （CSV 实现已随"去掉 CSV 依赖"删除，这里只验 SQLite。）
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from pandas import DataFrame
 
 from data.sqlite_store import SqliteStore
-from data.store import APPS_COLUMNS
+from data.store import APPS_COLUMNS, ONDUTY_PLACEHOLDER
 
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五"]
 
@@ -97,6 +97,116 @@ class TestOnduty:
 
     def test_empty(self, store):
         assert len(store.load_onduty()) == 0
+
+
+class TestOndutyDynamicRows:
+    """6 人/天时不能再被截断成 5 行；行数由库里最大位置数决定。"""
+
+    def test_six_row_roundtrip(self, store):
+        df = DataFrame({
+            "2026-11-02": [f"学生{i} 扫" for i in range(6)],
+            "2026-11-03": [f"甲{i} 擦" for i in range(6)],
+        })
+        store.save_onduty(df)
+        loaded = store.load_onduty()
+        assert loaded.shape == (6, 2)
+        assert loaded["2026-11-02"].tolist() == df["2026-11-02"].tolist()
+        assert loaded["2026-11-03"].tolist() == df["2026-11-03"].tolist()
+        assert sorted({e.slot for e in store._repo.list_onduty()}) == list(range(6))
+
+    def test_mixed_row_counts_pad_short_columns(self, store):
+        six = [f"学生{i} 扫" for i in range(6)]
+        store.save_onduty(DataFrame({
+            "2026-11-02": six,
+            "2026-11-03": ["甲 扫", "乙 擦", "", "", "", ""],
+        }))
+        loaded = store.load_onduty()
+        assert loaded.shape == (6, 2)
+        assert loaded["2026-11-02"].tolist() == six
+        assert loaded["2026-11-03"].tolist() == ["甲 扫", "乙 擦", "", "", "", ""]
+
+    def test_save_for_date_only_replaces_that_day(self, store):
+        d1, d2 = "2026-11-02", "2026-11-03"
+        store.save_onduty(DataFrame({
+            d1: ["甲 扫", "乙 擦", "丙 排"],
+            d2: ["丁 扫", "戊 擦", ""],
+        }))
+        before = store.load_onduty()
+        assert list(before.columns) == [d1, d2]
+
+        store.save_onduty_for_date(date(2026, 11, 2), DataFrame({
+            d1: ["A 扫", "B 擦", "C 排", "D 理", "E 扫", "F 擦"],
+        }))
+        after = store.load_onduty()
+
+        # 当天变成了 6 行；其他日期逐格保持原值，短列末尾补空
+        assert list(after.columns) == [d1, d2]
+        assert after[d1].tolist() == ["A 扫", "B 擦", "C 排", "D 理", "E 扫", "F 擦"]
+        assert after[d2].tolist() == ["丁 扫", "戊 擦", "", "", "", ""]
+        for row in range(before.shape[0]):
+            assert after[d2].iloc[row] == before[d2].iloc[row]
+
+    def test_save_for_date_clears_day_and_ignores_placeholder(self, store):
+        store.save_onduty(DataFrame({"2026-11-02": ["甲 扫"]}))
+        store.save_onduty_for_date(date(2026, 11, 2), DataFrame({
+            "2026-11-02": [ONDUTY_PLACEHOLDER, "", ""],
+        }))
+        # 占位不是数据：当天被清空，也没有把 "暂无值日信息" 写进库
+        assert store.load_onduty().empty
+        assert store._repo.list_onduty() == []
+
+    def test_save_onduty_ignores_placeholder(self, store):
+        store.save_onduty(DataFrame({
+            "2026-11-02": [ONDUTY_PLACEHOLDER, "甲 扫"],
+        }))
+        entries = store._repo.list_onduty()
+        assert [(e.slot, e.student) for e in entries] == [(1, "甲")]
+
+
+class TestLoadingPlaceholder:
+    """主页加载：缺今天列时只插占位显示，不丢未来数据、不写占位进库。"""
+
+    @staticmethod
+    def _make_chain(store, monkeypatch):
+        import services.loading as loading
+
+        monkeypatch.setattr(loading, "shared_store", lambda: store)
+        chain = loading.onduty_chain()
+        chain.load()
+        return chain
+
+    def test_missing_today_keeps_existing_row_count(self, store, monkeypatch):
+        from config import str_date, today
+
+        future = (today + timedelta(days=2)).strftime("%Y-%m-%d")
+        store.save_onduty(DataFrame({future: ["甲 扫", "乙 擦", "丙 排"]}))
+
+        chain = self._make_chain(store, monkeypatch)
+        assert chain.onduty_model._df.shape == (3, 1)
+        chain.process()
+
+        df = chain.onduty_model._df
+        assert df.shape[0] == 3
+        assert df[str_date].tolist() == [ONDUTY_PLACEHOLDER, "", ""]
+        assert df[future].tolist() == ["甲 扫", "乙 擦", "丙 排"]
+
+        # 占位没有落库：库里仍然只有未来那天，数据逐格不变
+        loaded = store.load_onduty()
+        assert list(loaded.columns) == [future]
+        assert loaded[future].tolist() == ["甲 扫", "乙 擦", "丙 排"]
+        assert not any(e.student == ONDUTY_PLACEHOLDER
+                       for e in store._repo.list_onduty())
+
+    def test_empty_table_uses_five_placeholder_rows(self, store, monkeypatch):
+        from config import str_date
+
+        chain = self._make_chain(store, monkeypatch)
+        chain.process()
+
+        df = chain.onduty_model._df
+        assert df.shape == (5, 1)
+        assert df[str_date].tolist() == [ONDUTY_PLACEHOLDER, "", "", "", ""]
+        assert store.load_onduty().empty
 
 
 class TestApps:

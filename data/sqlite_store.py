@@ -2,7 +2,7 @@
 
 转换规则与 CSV 完全对齐，这样切换存储时上层代码零改动：
 - 课表：列 = 周一~周五，行 = 节次
-- 值日：列 = 日期，行 = 位置 0~4，单元格 = "{姓名} {职务}"
+- 值日：列 = 日期，行 = 位置（行数 = 所有日期里的最大位置数，不再固定 5）
 - 应用：列 = 软件链接 / path
 """
 
@@ -15,7 +15,7 @@ from config import CLASS_WEEKDAYS, DB_PATH
 from core.models import AppEntry, OndutyEntry
 from core.onduty_cell import format_cell, split_cell
 from data.sqlite_repo import SqliteRepository
-from data.store import APPS_COLUMNS, Store
+from data.store import APPS_COLUMNS, ONDUTY_PLACEHOLDER, Store
 
 DB_FILENAME = 'classmanager.db'
 
@@ -102,13 +102,16 @@ class SqliteStore(Store):
         if not entries:
             return DataFrame()
         days = sorted({e.date for e in entries})
+        # 行数按所有日期里的最大位置数动态计算：某天 6 人就显示 6 行，
+        # 人数少的日期末尾补空串（DataFrame 必须等长）。
+        n_rows = max(e.slot for e in entries) + 1
         by_day = {}
         for entry in entries:
             by_day.setdefault(entry.date, {})[entry.slot] = entry
         columns = {}
         for day in days:
             column = []
-            for slot in range(5):
+            for slot in range(n_rows):
                 entry = by_day[day].get(slot)
                 column.append(
                     format_cell(entry.student, entry.job) if entry else '')
@@ -147,16 +150,52 @@ class SqliteStore(Store):
             except ValueError:
                 continue
             for slot, cell in enumerate(df[column].tolist()):
-                if slot >= 5:
-                    break
-                text = '' if cell is None or str(cell) == 'nan' else str(cell).strip()
-                if not text:
-                    continue
-                name, job = split_cell(text, jobs=jobs, names=names)
-                if not name and not job:
-                    continue
-                entries.append(OndutyEntry(day, slot, name, job))
+                entry = self._parse_cell(day, slot, cell, jobs, names)
+                if entry is not None:
+                    entries.append(entry)
         self._repo.replace_onduty(entries)
+
+    def _parse_cell(self, day: date, slot: int, cell,
+                    jobs, names) -> OndutyEntry | None:
+        """解析一格 ``"{姓名} {职务}"``；空行与占位文本返回 None。
+
+        统一走 ``core.onduty_cell.split_cell``，规则只有这一份。
+        """
+        text = '' if cell is None or str(cell) == 'nan' else str(cell).strip()
+        if not text or text == ONDUTY_PLACEHOLDER:
+            return None
+        name, job = split_cell(text, jobs=jobs, names=names)
+        if not name and not job:
+            return None
+        return OndutyEntry(day, slot, name, job)
+
+    def save_onduty_for_date(self, d: date, df: DataFrame,
+                             jobs=None, names=None) -> None:
+        """只保存某一天的这一列，不碰其他日期。
+
+        比整体 ``save_onduty`` 更安全：主页双击值日只改当天，不能因为
+        编辑窗口里只有一天的数据就把未来整张表覆盖掉。
+        """
+        jobs, names = self._onduty_vocab(jobs, names)
+        entries = []
+        column = self._pick_date_column(df, d)
+        if column is not None:
+            for slot, cell in enumerate(df[column].tolist()):
+                entry = self._parse_cell(d, slot, cell, jobs, names)
+                if entry is not None:
+                    entries.append(entry)
+        self._repo.replace_onduty_for_date(d, entries)
+
+    @staticmethod
+    def _pick_date_column(df: DataFrame, d: date):
+        """找当天那一列；找不到就退回唯一/第一列（编辑器只加载一天）。"""
+        if df.shape[1] == 0:
+            return None
+        target = d.isoformat()
+        for column in df.columns:
+            if str(column).strip() == target:
+                return column
+        return df.columns[0]
 
     # ---------------- 应用链接 ----------------
     def load_apps(self) -> DataFrame:

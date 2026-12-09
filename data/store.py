@@ -15,6 +15,10 @@ from pandas import DataFrame
 
 APPS_COLUMNS = ['软件链接', 'path']
 
+# 主页值日表「今天还没有安排」时显示的占位文本。
+# 它只是界面占位，不是数据：store 写入时要过滤掉，绝不能落库。
+ONDUTY_PLACEHOLDER = '暂无值日信息'
+
 
 class Store(ABC):
     """五张主表 + 某天课表的读写接口。返回值一律是 DataFrame。"""
@@ -75,11 +79,16 @@ class Store(ABC):
     # ---- 值日 ----
     @abstractmethod
     def load_onduty(self) -> DataFrame:
-        """列名为日期 ``YYYY-MM-DD``，每列最多 5 行。"""
+        """列名为日期 ``YYYY-MM-DD``，行数 = 所有日期里的最大位置数。"""
 
     @abstractmethod
     def save_onduty(self, df: DataFrame) -> None:
         """整体替换值日表。"""
+
+    @abstractmethod
+    def save_onduty_for_date(self, d: date, df: DataFrame,
+                             jobs=None, names=None) -> None:
+        """只替换某一天（df 只含当天一列），其他日期保持不动。"""
 
     # ---- 应用链接 ----
     @abstractmethod

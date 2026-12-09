@@ -53,6 +53,8 @@ SQL_DIR = _resolve_sql_dir()
 MIGRATIONS: list[tuple[int, str, str]] = [
     (1, 'initial_schema', 'm0001_initial.sql'),
     (2, 'lesson_times', 'm0002_lesson_times.sql'),
+    # 版本号 3 已被其他功能（messages）占用过，这里跳到 4；不要复用 3。
+    (4, 'onduty_unbounded_slots', 'm0004_onduty_unbounded_slots.sql'),
 ]
 
 
@@ -71,16 +73,34 @@ def _ensure_bookkeeping(conn: sqlite3.Connection) -> None:
 
 
 def current_version(conn: sqlite3.Connection) -> int:
-    """返回当前已应用的最高版本号；空库返回 0。"""
+    """返回当前已应用的最高版本号；空库返回 0。
+
+    注意：版本号可能**跳号**（其他功能占用过某些号，例如 live DB 的
+    version 3 是 messages）。因此它只能用于展示/记录，不能用来判断
+    某个迁移是否已应用 —— 判断请用 :func:`pending`（按 name）。
+    """
     _ensure_bookkeeping(conn)
     row = conn.execute('SELECT MAX(version) AS v FROM schema_migrations').fetchone()
     return int(row['v'] or 0)
 
 
+def applied_names(conn: sqlite3.Connection) -> set[str]:
+    """返回已应用迁移的 name 集合。"""
+    _ensure_bookkeeping(conn)
+    rows = conn.execute('SELECT name FROM schema_migrations').fetchall()
+    return {row['name'] for row in rows}
+
+
 def pending(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
-    """返回尚未应用的迁移。"""
-    version = current_version(conn)
-    return [m for m in MIGRATIONS if m[0] > version]
+    """返回尚未应用的迁移（按 name 判断，不看 MAX(version)）。
+
+    历史库可能被别的功能占用了版本号：live DB 里有外部迁移
+    ``(3, 'messages')``，如果只看 ``MAX(version) > 3`` 判断，我们后加的
+    version 4 会被当成"已应用"而永久跳过。按 name 判断还能顺带支持
+    "编号更低但尚未应用"的迁移被合并进来。
+    """
+    done = applied_names(conn)
+    return [m for m in MIGRATIONS if m[1] not in done]
 
 
 def _iter_statements(script: str):

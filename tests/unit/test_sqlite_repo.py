@@ -10,7 +10,9 @@ import pytest
 import data.migrations.migrate as migrate
 from core.models import AppEntry, OndutyEntry
 from data.db import connect
-from data.migrations.migrate import MigrationError, apply_pending, current_version
+from data.migrations.migrate import (
+    MigrationError, apply_pending, current_version, pending,
+)
 from data.sqlite_repo import SqliteRepository
 
 
@@ -164,6 +166,159 @@ class TestOnduty:
     def test_students_with_inner_spaces_are_stored_verbatim(self, repo):
         repo.replace_onduty([OndutyEntry(date(2026, 11, 2), 0, "曾   域", "扫")])
         assert repo.get_onduty_for_date(date(2026, 11, 2))[0].student == "曾   域"
+
+
+# ------------------------------------------------------------------ 值日：动态行数
+
+# 版本号 3 已被外部功能（messages）占用，所以 onduty 迁移是 4
+LATEST_VERSION = 4
+
+
+class TestOndutyDynamicSlots:
+    """m0004 起每天不再限制 5 个位置；replace_onduty_for_date 只换一天。"""
+
+    def test_fresh_db_latest_version_is_four(self, db_path):
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == LATEST_VERSION
+            assert current_version(conn) == LATEST_VERSION
+        finally:
+            conn.close()
+
+    def test_slots_beyond_four_roundtrip(self, repo):
+        day = date(2026, 11, 2)
+        entries = [OndutyEntry(day, slot, f"学生{slot}", "扫") for slot in range(7)]
+        repo.replace_onduty(entries)
+        got = repo.get_onduty_for_date(day)
+        assert [e.slot for e in got] == list(range(7))
+        assert [e.student for e in got] == [f"学生{slot}" for slot in range(7)]
+
+    @pytest.mark.parametrize("applied", [1, 2])
+    def test_upgrade_from_old_version_keeps_rows(self, db_path, monkeypatch, applied):
+        """v1 / v2 旧库升级到最新版后，原来的 5 行数据一条不丢。"""
+        full = list(migrate.MIGRATIONS)
+        day = date(2026, 11, 2)
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full[:applied])
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == applied
+            rows = [(day.isoformat(), slot, f"学生{slot}", "扫") for slot in range(5)]
+            conn.executemany(
+                "INSERT INTO onduty (date, slot_index, student_name, job)"
+                " VALUES (?, ?, ?, ?)", rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full)
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == LATEST_VERSION
+        finally:
+            conn.close()
+
+        repo = SqliteRepository(db_path)
+        try:
+            got = repo.get_onduty_for_date(day)
+            assert [(e.slot, e.student, e.job) for e in got] == [
+                (slot, f"学生{slot}", "扫") for slot in range(5)]
+            # 升级后的表允许第 6 个位置
+            repo.replace_onduty_for_date(
+                day, [OndutyEntry(day, 5, "第六人", "理")])
+            assert [e.slot for e in repo.get_onduty_for_date(day)] == [5]
+        finally:
+            repo.close()
+
+    def test_pending_uses_names_not_max_version(self, db_path, monkeypatch):
+        """MAX(version)=3 时，编号 2/4 但未应用的迁移仍必须 pending。"""
+        full = list(migrate.MIGRATIONS)
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full[:1])
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == 1
+            # 外部功能在中间插入了 version 3
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name)"
+                " VALUES (3, 'messages')")
+            conn.commit()
+            assert current_version(conn) == 3
+
+            monkeypatch.setattr(migrate, "MIGRATIONS", full)
+            assert [m[1] for m in pending(conn)] == [
+                "lesson_times", "onduty_unbounded_slots"]
+        finally:
+            conn.close()
+
+    def test_external_version_three_does_not_skip_onduty_migration(
+            self, db_path, monkeypatch):
+        """live DB 实况：外部功能占了 version 3，不能因此跳过我们的 v4。
+
+        pending 必须按 name 判断；只看 MAX(version) 时会认为 v3 已应用、
+        把 v4 永久跳过，onduty 仍是 CHECK (slot_index BETWEEN 0 AND 4)。
+        """
+        full = list(migrate.MIGRATIONS)
+        first_two = [m for m in full if m[0] in (1, 2)]
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", first_two)
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == 2
+            # 模拟外部功能 messages 占用 version 3
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name)"
+                " VALUES (3, 'messages')")
+            conn.execute(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, text TEXT)")
+            conn.execute("INSERT INTO messages (text) VALUES ('外部消息')")
+            conn.commit()
+            assert current_version(conn) == 3
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full)
+        conn = connect(db_path)
+        try:
+            # 关键：MAX(version)=3，但我们的迁移 name 还没应用过
+            assert [m[1] for m in pending(conn)] == ["onduty_unbounded_slots"]
+            assert apply_pending(conn) == LATEST_VERSION
+            assert current_version(conn) == LATEST_VERSION
+            assert pending(conn) == []
+            # 外部 messages 表与数据不受影响
+            assert conn.execute("SELECT text FROM messages").fetchone()["text"] == "外部消息"
+        finally:
+            conn.close()
+
+        repo = SqliteRepository(db_path)
+        try:
+            day = date(2026, 11, 2)
+            repo.replace_onduty_for_date(
+                day, [OndutyEntry(day, slot, f"学生{slot}", "扫")
+                      for slot in (0, 5, 6)])
+            assert [e.slot for e in repo.get_onduty_for_date(day)] == [0, 5, 6]
+        finally:
+            repo.close()
+
+    def test_replace_for_date_only_touches_that_day(self, repo):
+        d1, d2 = date(2026, 11, 2), date(2026, 11, 3)
+        repo.replace_onduty([
+            OndutyEntry(d1, 0, "甲", "扫"),
+            OndutyEntry(d2, 0, "乙", "擦"),
+            OndutyEntry(d2, 1, "丙", "排"),
+        ])
+        repo.replace_onduty_for_date(
+            d1, [OndutyEntry(d1, slot, f"新{slot}", "理") for slot in range(6)])
+
+        assert [(e.slot, e.student, e.job) for e in repo.get_onduty_for_date(d1)] == [
+            (slot, f"新{slot}", "理") for slot in range(6)]
+        assert [(e.slot, e.student, e.job) for e in repo.get_onduty_for_date(d2)] == [
+            (0, "乙", "擦"), (1, "丙", "排")]
+
+        # 清空某天同样只影响当天
+        repo.replace_onduty_for_date(d2, [])
+        assert repo.get_onduty_for_date(d2) == []
+        assert len(repo.get_onduty_for_date(d1)) == 6
 
 
 # ------------------------------------------------------------------ 应用 / kv

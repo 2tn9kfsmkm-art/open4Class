@@ -191,6 +191,17 @@ class SqliteRepository(Repository):
             )
         self._write(_do)
 
+    def replace_onduty_for_date(self, d: date, entries: list[OndutyEntry]) -> None:
+        """只重写 d 这一天，其他日期的记录在同一个事务里保持不动。"""
+        def _do(conn):
+            conn.execute('DELETE FROM onduty WHERE date = ?', (_to_db(d),))
+            conn.executemany(
+                'INSERT INTO onduty (date, slot_index, student_name, job)'
+                ' VALUES (?, ?, ?, ?)',
+                [(_to_db(d), e.slot, e.student, e.job) for e in entries],
+            )
+        self._write(_do)
+
     def get_onduty_for_date(self, d: date) -> list[OndutyEntry]:
         rows = self._execute(
             'SELECT date, slot_index, student_name, job FROM onduty'

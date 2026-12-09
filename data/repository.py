@@ -77,6 +77,10 @@ class Repository(ABC):
         """整体替换值日表。"""
 
     @abstractmethod
+    def replace_onduty_for_date(self, d: date, entries: list[OndutyEntry]) -> None:
+        """只替换某一天的值日记录，其他日期保持不动。"""
+
+    @abstractmethod
     def get_onduty_for_date(self, d: date) -> list[OndutyEntry]:
         """返回某天的值日安排（按位置排序）。"""
 

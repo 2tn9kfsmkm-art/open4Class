@@ -14,7 +14,7 @@ from ui.component.dialogs import questionForChoice
 from ui.window.table_editor import TableEditor
 from config import *
 
-from data.store import shared_store
+from data.store import ONDUTY_PLACEHOLDER, shared_store
 
 
 # ---------- 主线程同步等待 ----------
@@ -78,16 +78,15 @@ class onduty_chain(Chain):
             self._save()
 
         if str_date not in df.columns:
-            placeholder = ['暂无值日信息'] + [''] * 4
+            # 今天没有值日数据时补一列占位。行数必须跟现有表一致：
+            # 数据库里已有 3 行（每天 3 人）就补 3 行，只有空表才默认 5 行。
+            # 占位只是界面显示，store 写库时会过滤掉，不会变成当天数据。
+            n_rows = len(df) or 5
+            placeholder = [ONDUTY_PLACEHOLDER] + [''] * (n_rows - 1)
             if len(df) == 0:
                 df[str_date] = placeholder
-            elif len(df) == 5:
-                df.insert(0, str_date, placeholder)
             else:
-                # 行数异常：重建并通过 _bind_df 重新绑定索引器
-                new_df = DataFrame({str_date: placeholder})
-                self.onduty_model._bind_df(new_df)
-                df = self.onduty_model._df
+                df.insert(0, str_date, placeholder)
             self._save()
 
         self.emit({'onduty_model': self.onduty_model})

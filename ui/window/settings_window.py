@@ -536,10 +536,12 @@ class OndutySpawnWidget(SettingsWidgetBase):
                 QMessageBox.information(self, '提示', '还没有值日表')
                 return
             model = PandasQItemModel(data=df)
+            # 高度按实际行数（+1 表头行）算，不再写死 6 行：6 人/天时能看到全部
+            show_size = f'{df.shape[0] + 1}x5'
             editor = TableEditor(
                 model, title='直接编辑未来值日',
                 savepath=FILE_DIR + '未来值日.csv', extraHeader=True,
-                default_simple=False, show_size='6x5',
+                default_simple=False, show_size=show_size,
                 on_save=store.save_onduty,
             )
             editor.exec()
