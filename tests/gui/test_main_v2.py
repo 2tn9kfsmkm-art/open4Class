@@ -160,6 +160,26 @@ class TestLiveSettings:
         assert v2.class_lbl.text() == '高一（1）班'
 
 
+class TestAppGrid:
+    def test_missing_exe_falls_back_to_letter_icon(self, qapp):
+        from ui.window.main_v2 import _IconTile
+
+        tile = _IconTile('WPS', r'C:\Users\seewo\AppData\Local\Kingsoft\WPS Office\ksolaunch.exe', 1)
+        assert not tile.icon().isNull()
+        assert tile.text() == 'WPS'
+
+    def test_columns_shrink_for_long_names(self, v2):
+        v2.setGeometry(0, 0, 1920, 1080)
+        v2._responsive_key = None
+        v2._apply_responsive_metrics()
+        short = v2._app_columns(['U盘', 'WPS'])
+        long_names = ['Calculator Suite', 'DeepSeek Harness',
+                      'Visual Studio Code', 'SteamTools']
+        long = v2._app_columns(long_names)
+        assert 2 <= long <= 4
+        assert long <= short
+
+
 class TestLayoutDetails:
     def test_sidebar_uses_v1_width_and_centers_text(self, v2):
         v2.refresh()

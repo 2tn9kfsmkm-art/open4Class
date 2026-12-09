@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime
 
@@ -86,9 +87,15 @@ class _IconTile(QToolButton):
         self.setAutoRaise(True)
         self.setMinimumWidth(64)
 
-        target = path
-        if target and not target.lower().endswith(('.exe', '.lnk', '.bat', '.cmd')):
-            target = ''                      # 网址/文档不取图标
+        target = path or ''
+        if target:
+            # 数据里可能是别的电脑的路径（C:\\Users\\seewo\\...），
+            # 目标不存在时不要向资源管理器要图标，否则会拿到空白图标而不回退。
+            target = os.path.normpath(target)
+            if not target.lower().endswith(('.exe', '.lnk', '.bat', '.cmd')):
+                target = ''
+            elif not os.path.isfile(target):
+                target = ''
         icon = QIcon()
         if target:
             try:
@@ -990,15 +997,16 @@ class MainV2(QWidget):
         self.main.openWn_Onduty(index)
 
     # ---- 应用
-    def _app_columns(self) -> int:
-        """按中左栏实际宽度决定每行几个图标（4 / 3 / 2）。"""
-        base = self._mid.width() if self._mid.width() > 0 else self.width() * 0.31
+    def _app_columns(self, names=()) -> int:
+        """按可见宽度和应用名长度决定列数，避免长名字被挤成省略号。"""
+        viewport = getattr(self, '_mid_scroll', None)
+        base = (viewport.viewport().width() if viewport is not None
+                and viewport.viewport().width() > 0 else self._mid.width())
         available = max(160, base - 48)      # 扣掉面板左右边距
-        if available >= 4 * 96:
-            return 4
-        if available >= 3 * 96:
-            return 3
-        return 2
+        metrics = self.msg_sub.fontMetrics()
+        longest = max([metrics.horizontalAdvance(str(n)) for n in names] or [0])
+        cell = max(96, min(180, longest + 12))
+        return max(2, min(4, available // cell))
 
     def _refresh_apps(self):
         main = self.main
@@ -1008,7 +1016,7 @@ class MainV2(QWidget):
             return
         names = [str(v) for v in df.iloc[:, 0].tolist()] if len(df) else []
         paths = [str(v) for v in df.iloc[:, 1].tolist()] if df.shape[1] > 1 else [''] * len(names)
-        columns = self._app_columns()
+        columns = self._app_columns(names)
         sig = (tuple(names), tuple(paths), columns)
         if sig == getattr(self, '_app_sig', None):
             return
