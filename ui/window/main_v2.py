@@ -80,7 +80,8 @@ class _IconTile(QToolButton):
         super().__init__(parent)
         self.app_name = name
         self.setObjectName('v2App')
-        self.setToolTip(path or name)
+        # 不设 tooltip：悬浮时的黑色弹框会盖住图标和名字
+        self.setToolTip('')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # 桌面风格：图标在上、名字在下，窄屏也不会被横向挤没。
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
@@ -1046,7 +1047,6 @@ class MainV2(QWidget):
         for i, (name, path) in enumerate(zip(names, paths)):
             tile = _IconTile(name, path, i, icon_px=icon_px)
             tile.setFixedWidth(cell_w)       # 每格等宽，图标/文字才严格对齐
-            tile.setToolTip(name)
             tile.clicked.connect(lambda _=False, n=name: self._launch_app(n))
             gh.addWidget(tile, i // columns, i % columns, Qt.AlignmentFlag.AlignTop)
         self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
