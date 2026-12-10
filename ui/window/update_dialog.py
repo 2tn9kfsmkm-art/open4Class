@@ -1,11 +1,11 @@
 """「发现新版本」窗口，以及后台检查更新的小工具。
 
-流程（B 档，需要用户确认才会装）：
+流程（方案 C，需要用户确认才会装）：
 1. 后台查 GitHub Release → 有新版就打开本窗口
-2. 用户点「下载并安装」→ 后台下载 → 校验 SHA-256
+2. 用户点「下载并自动安装」→ 后台下载 → 校验 SHA-256
 3. 校验通过 → 拉起「等程序退出 → 静默安装 → 重新启动」的批处理，然后退出程序
 
-不做的事：不静默安装、不自动重启、不在源码/便携版上动安装器。
+便携模式只提示安装目标；下载、校验和安装仍需用户确认。
 """
 
 import threading
@@ -132,7 +132,7 @@ class UpdateDialog(QDialog):
         row.addStretch(1)
         self.later_btn = QPushButton('稍后')
         self.page_btn = QPushButton('打开发布页')
-        self.install_btn = QPushButton('下载并安装')
+        self.install_btn = QPushButton('下载并自动安装')
         self.install_btn.setDefault(True)
         for btn in (self.later_btn, self.page_btn, self.install_btn):
             row.addWidget(btn)
@@ -158,10 +158,9 @@ class UpdateDialog(QDialog):
             self.notes.setPlainText('（这个版本没有写更新说明）')
 
         if not self.can_auto_install:
-            self.install_btn.setText('打开发布页下载')
             self.status_l.setText(
-                '当前是源码或便携版运行；自动安装只在装到用户目录的正式版里可用，'
-                '请手动下载安装包。')
+                '自动安装会将程序安装到当前用户目录'
+                '（%LOCALAPPDATA%\\ClassManager），不会原地修改当前便携文件。')
         else:
             asset = None
             assets = self.release.get('assets') or []
@@ -186,10 +185,6 @@ class UpdateDialog(QDialog):
         self.bar.setVisible(busy)
 
     def _start_download(self):
-        if not self.can_auto_install:
-            self._open_page()
-            return
-
         self._set_busy(True)
         self.status_l.setText('正在下载…')
         self.bar.setValue(0)
@@ -247,7 +242,9 @@ class UpdateDialog(QDialog):
         try:
             updater.launch_installer(self._installer_path)
         except Exception as e:                      # noqa: BLE001
-            QMessageBox.warning(self, '安装失败', f'{e}')
+            hint = '可打开发布页手动下载。'
+            self.status_l.setText(f'安装失败：{e}；{hint}')
+            QMessageBox.warning(self, '安装失败', f'{e}\n{hint}')
             return
         self.status_l.setText('正在退出，安装完成后会自动重新打开…')
         self.accept()
@@ -264,5 +261,6 @@ class UpdateDialog(QDialog):
     def _on_failed(self, message):
         self._set_busy(False)
         self.bar.setVisible(False)
-        self.status_l.setText(f'下载失败：{message}')
-        QMessageBox.warning(self, '下载失败', message)
+        hint = '可打开发布页手动下载。'
+        self.status_l.setText(f'下载失败：{message}；{hint}')
+        QMessageBox.warning(self, '下载失败', f'{message}\n{hint}')
