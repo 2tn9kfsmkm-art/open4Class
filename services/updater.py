@@ -14,6 +14,10 @@
 import hashlib
 import json
 import os
+import platform
+import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,14 +25,18 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from core.release import (
     DEV_VERSION,
     LATEST_API,
     REPO,
     digest_matches,
+    human_size,
+    normalize_tag,
     pick_setup_asset,
     release_info,
 )
@@ -45,6 +53,11 @@ USER_AGENT = (
 CHECK_INTERVAL_HOURS = 24
 UPDATE_DIR_NAME = 'ClassManager-update'
 
+# 本次进程的更新日志 run id：日志里每一行都带，便于把一次启动的事件串起来
+RUN_ID = uuid.uuid4().hex[:8]
+# 启动环境头（[boot]）每个进程只写一次
+_SESSION_STARTED = False
+
 # 安装标记：由 installer.iss 在安装时写入 {app}\install-info.ini，便携包没有
 INSTALL_MARKER_NAME = 'install-info.ini'
 INSTALL_MARKER_SECTION = 'ClassManager'
@@ -59,6 +72,12 @@ REGISTRY_HIVE = 'HKCU'
 SOURCE_EXE_NAMES = frozenset({'python', 'python.exe', 'pythonw', 'pythonw.exe'})
 
 UPDATE_LOG_MAX_BYTES = 256 * 1024
+
+# 安装批处理留下的现场文件（下一次启动时由 consume_install_result 消费）
+PENDING_UPDATE_NAME = 'pending-update.json'
+INSTALL_RESULT_NAME = 'install-result.txt'
+_INSTALLER_VERSION_RE = re.compile(
+    r'ClassManager-Setup-(?P<version>v?\d[\w.\-]*)\.exe$', re.I)
 
 
 class UpdaterError(Exception):
@@ -141,8 +160,8 @@ def install_marker_path(exe_dir=None):
     return os.path.join(base, INSTALL_MARKER_NAME)
 
 
-def _decode_ini_bytes(raw):
-    """安装器写的 INI 可能是 UTF-8 BOM，也可能是系统 ANSI（中文路径）。"""
+def _decode_text_bytes(raw):
+    """安装器/批处理写的文本可能是 UTF-8 BOM，也可能是系统 ANSI（中文路径）。"""
     for encoding in ('utf-8-sig', 'utf-8', 'mbcs', 'gbk'):
         try:
             return raw.decode(encoding)
@@ -182,7 +201,7 @@ def read_install_marker(path=None):
             raw = f.read()
     except OSError:
         return {}
-    return _parse_marker_text(_decode_ini_bytes(raw))
+    return _parse_marker_text(_decode_text_bytes(raw))
 
 
 def registry_install_path():
@@ -391,8 +410,16 @@ def update_log_path():
     return os.path.join(base, 'ClassManager', 'data', 'update.log')
 
 
+def now_precise():
+    """毫秒精度时间戳串（日志与 pending-update.json 共用）。"""
+    return datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+
 def log_update(stage, message=''):
-    """写一条更新阶段日志。任何失败都静默——日志绝不能影响更新本身。"""
+    """写一条更新阶段日志。任何失败都静默——日志绝不能影响更新本身。
+
+    行格式：``2026-12-10 22:31:05.123 [run=abcd1234] [stage] message``。
+    """
     try:
         path = update_log_path()
         if not path:
@@ -401,7 +428,7 @@ def log_update(stage, message=''):
         os.makedirs(parent, exist_ok=True)
         if os.path.exists(path) and os.path.getsize(path) > UPDATE_LOG_MAX_BYTES:
             os.remove(path)
-        line = f'{datetime.now():%Y-%m-%d %H:%M:%S} [{stage}] {message}\n'
+        line = f'{now_precise()} [run={RUN_ID}] [{stage}] {message}\n'
         with open(path, 'a', encoding='utf-8') as f:
             f.write(line)
     except Exception:                       # noqa: BLE001
@@ -411,6 +438,112 @@ def log_update(stage, message=''):
 def _log_exception(stage, message=''):
     """把当前异常的堆栈写进更新日志（只在 except 块里调用）。"""
     log_update(stage, f'{message}\n{traceback.format_exc()}')
+
+
+def safe_url(url):
+    """日志/诊断用的安全 URL：只留 ``scheme://host/path``。
+
+    去掉 query、fragment 和 userinfo，避免把 token / 签名写进日志。
+    """
+    text = str(url or '').strip()
+    if not text:
+        return ''
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ''
+    if not parts.scheme or not parts.netloc:
+        # 不是标准 URL：至少砍掉可能带凭据的 query/fragment
+        return text.split('?', 1)[0].split('#', 1)[0]
+    host = parts.hostname or ''
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port:
+        host = f'{host}:{port}'
+    return urlunsplit((parts.scheme, host, parts.path, '', ''))
+
+
+def _response_url(response, fallback=''):
+    """取响应的最终 URL（跟随重定向后）；取不到时用请求 URL。"""
+    try:
+        return str(response.geturl() or fallback)
+    except Exception:                       # noqa: BLE001
+        return str(fallback or '')
+
+
+def _elapsed_ms(started):
+    """从 ``time.perf_counter()`` 起点到现在的毫秒数。"""
+    try:
+        return max(0, int((time.perf_counter() - started) * 1000))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _error_details(exc):
+    """异常的可诊断字段：类型 / HTTP code / errno / Windows winerror。"""
+    bits = [f'type={type(exc).__name__}']
+    code = getattr(exc, 'code', None)
+    if isinstance(code, int):
+        bits.append(f'http={code}')
+    errno = getattr(exc, 'errno', None)
+    if errno is not None:
+        bits.append(f'errno={errno}')
+    winerror = getattr(exc, 'winerror', None)
+    if winerror is not None:
+        bits.append(f'winerror={winerror}')
+    return ' '.join(bits)
+
+
+def _disk_free(directory):
+    """目录所在磁盘剩余字节数；取不到返回 None。"""
+    try:
+        return shutil.disk_usage(directory).free
+    except (OSError, ValueError):
+        return None
+
+
+def _average_speed(received, elapsed_ms):
+    """平均下载速度文案（如 ``1.2 MB/s``）。"""
+    if received <= 0 or elapsed_ms <= 0:
+        return '未知'
+    return human_size(int(received * 1000 / elapsed_ms)) + '/s'
+
+
+def log_session_start():
+    """每次进程只写一次 [boot] 启动环境头，返回是否真的写了。
+
+    只记录排障需要的环境事实；不记用户名、主机名等隐私。
+    """
+    global _SESSION_STARTED
+    if _SESSION_STARTED:
+        return False
+    _SESSION_STARTED = True
+    try:
+        try:
+            status = installation_status()
+        except Exception:                   # noqa: BLE001
+            status = {}
+        log_update('boot', ' '.join([
+            f'version={current_version()}',
+            f'exe={sys.executable}',
+            f'installed={status.get("installed")}',
+            f'method={status.get("method")}',
+            f'reason={status.get("reason")}',
+            f'platform={platform.platform()}',
+            f'arch={platform.machine() or "unknown"}/'
+            f'{struct.calcsize("P") * 8}bit',
+            f'python={platform.python_version()}',
+            f'pid={os.getpid()}',
+            f'appdata={os.environ.get("APPDATA", "")}',
+            f'localappdata={os.environ.get("LOCALAPPDATA", "")}',
+            f'temp={tempfile.gettempdir()}',
+            f'now={now_precise()}',
+        ]))
+    except Exception:                       # noqa: BLE001
+        pass
+    return True
 
 
 def log_installation_status():
@@ -445,29 +578,50 @@ def fetch_latest_release(repo=REPO, timeout=8.0):
         UpdaterError: 网络失败、超时、404（还没有 Release）、JSON 异常。
     """
     url = LATEST_API.format(repo=repo)
-    log_update('check', f'开始检查更新：{url}（当前版本 {current_version()}）')
+    safe = safe_url(url)
+    started = time.perf_counter()
+    status_code = None
+    final_url = safe
+    log_update('check', f'开始检查更新：{safe}（当前版本 {current_version()}）')
     try:
         with _open(url, timeout) as response:
+            status_code = getattr(response, 'status', None)
+            final_url = safe_url(_response_url(response, url))
             raw = response.read()
     except urllib.error.HTTPError as e:
+        elapsed = _elapsed_ms(started)
+        log_update(
+            'fetch-failed',
+            f'HTTP {e.code} {safe_url(_response_url(e, url))} '
+            f'elapsed={elapsed}ms err={_error_details(e)}')
         if e.code == 404:
-            log_update('fetch-failed', '仓库还没有发布过版本（HTTP 404）')
             raise UpdaterError('这个仓库还没有发布过版本') from e
-        log_update('fetch-failed', f'获取版本信息失败（HTTP {e.code}）')
         raise UpdaterError(f'获取版本信息失败（HTTP {e.code}）') from e
     except urllib.error.URLError as e:
-        _log_exception('fetch-failed', f'网络不可用：{e.reason}')
+        _log_exception(
+            'fetch-failed',
+            f'网络不可用：{e.reason} elapsed={_elapsed_ms(started)}ms '
+            f'err={_error_details(e)}')
         raise UpdaterError(f'网络不可用：{e.reason}') from e
     except TimeoutError as e:
-        _log_exception('fetch-failed', '连接 GitHub 超时')
+        _log_exception(
+            'fetch-failed',
+            f'连接 GitHub 超时 elapsed={_elapsed_ms(started)}ms '
+            f'err={_error_details(e)}')
         raise UpdaterError('连接 GitHub 超时') from e
     try:
         data = json.loads(raw.decode('utf-8'))
     except (ValueError, UnicodeDecodeError) as e:
-        _log_exception('fetch-failed', '版本信息格式不对')
+        _log_exception(
+            'fetch-failed',
+            f'版本信息格式不对 HTTP {status_code} {final_url} '
+            f'elapsed={_elapsed_ms(started)}ms')
         raise UpdaterError('版本信息格式不对') from e
     info = release_info(data)
-    log_update('fetch', f'获取成功：最新版本 {info.get("version") or "（未知）"}')
+    log_update(
+        'fetch',
+        f'HTTP {status_code} {final_url} elapsed={_elapsed_ms(started)}ms '
+        f'version={info.get("version") or "（未知）"}')
     return info
 
 
@@ -483,13 +637,26 @@ def download_asset(url, dest, *, progress=None, cancelled=None,
     Raises:
         UpdaterError: 网络、磁盘或取消。
     """
-    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    parent = os.path.dirname(os.path.abspath(dest))
+    os.makedirs(parent, exist_ok=True)
     part = dest + '.part'
     received = 0
-    log_update('download', f'开始下载：{url} → {dest}')
+    started = time.perf_counter()
+    status_code = None
+    final_url = safe_url(url)
+    disk_free = _disk_free(parent)
+    log_update(
+        'download',
+        f'开始下载：{final_url} → {dest} disk_free={disk_free if disk_free is not None else "未知"}')
     try:
         with _open(url, timeout) as response, open(part, 'wb') as f:
+            status_code = getattr(response, 'status', None)
+            final_url = safe_url(_response_url(response, url))
             total = int(response.headers.get('Content-Length') or 0)
+            log_update(
+                'download',
+                f'HTTP {status_code} {final_url} content_length={total} '
+                f'disk_free={_disk_free(parent)}')
             while True:
                 if cancelled and cancelled():
                     raise UpdaterError('已取消下载')
@@ -503,17 +670,37 @@ def download_asset(url, dest, *, progress=None, cancelled=None,
         os.replace(part, dest)
     except UpdaterError:
         _silent_remove(part)
-        log_update('download-failed', '下载已取消')
+        log_update(
+            'download-failed',
+            f'下载已取消 bytes={received} elapsed={_elapsed_ms(started)}ms')
         raise
+    except urllib.error.HTTPError as e:
+        _silent_remove(part)
+        _log_exception(
+            'download-failed',
+            f'HTTP {e.code} elapsed={_elapsed_ms(started)}ms bytes={received} '
+            f'err={_error_details(e)}')
+        raise UpdaterError(f'下载失败（HTTP {e.code}）') from e
     except urllib.error.URLError as e:
         _silent_remove(part)
-        _log_exception('download-failed', f'下载失败：{e.reason}')
+        _log_exception(
+            'download-failed',
+            f'下载失败：{e.reason} elapsed={_elapsed_ms(started)}ms '
+            f'bytes={received} err={_error_details(e)}')
         raise UpdaterError(f'下载失败：{e.reason}') from e
     except OSError as e:
         _silent_remove(part)
-        _log_exception('download-failed', f'写入下载文件失败：{e}')
+        _log_exception(
+            'download-failed',
+            f'写入下载文件失败：{e} elapsed={_elapsed_ms(started)}ms '
+            f'bytes={received} err={_error_details(e)}')
         raise UpdaterError(f'写入下载文件失败：{e}') from e
-    log_update('download', f'下载完成：{dest}（{received} 字节）')
+    elapsed = _elapsed_ms(started)
+    log_update(
+        'download',
+        f'下载完成：{dest} bytes={received} elapsed={elapsed}ms '
+        f'speed={_average_speed(received, elapsed)} '
+        f'disk_free={_disk_free(parent)}')
     return dest
 
 
@@ -572,33 +759,111 @@ def _bat_quote(text):
     return '"' + str(text).replace('"', '') + '"'
 
 
-def write_install_script(installer_path, app_exe=None, delay_seconds=2):
-    """生成一个「等程序退出 → 静默装 → 重新启动」的批处理，返回路径。
+def expected_version_from_installer(installer_path):
+    """从安装包文件名 ``ClassManager-Setup-X.Y.Z.exe`` 解析期望版本。
 
-    用批处理而不是直接 ``Popen`` 串命令，是为了：路径里有空格也不会出错；
+    解析失败返回 ``''``（例如用户把安装包重命名了），此时只能按退出码判断。
+    """
+    name = os.path.basename(str(installer_path or ''))
+    match = _INSTALLER_VERSION_RE.search(name)
+    if not match:
+        return ''
+    return normalize_tag(match.group('version'))
+
+
+def install_result_paths():
+    """批处理留下的两个现场文件：``(pending-update.json, install-result.txt)``。"""
+    base = update_dir()
+    return (os.path.join(base, PENDING_UPDATE_NAME),
+            os.path.join(base, INSTALL_RESULT_NAME))
+
+
+def _write_pending_update(path, installer_path, restart_exe, fallback_exe):
+    """写 pending-update.json：记录本次安装的期望版本，供下次启动对比。"""
+    payload = {
+        'run_id': RUN_ID,
+        'from_version': current_version(),
+        'expected_version': expected_version_from_installer(installer_path),
+        'installer_path': installer_path,
+        'restart_exe': restart_exe,
+        'fallback_exe': fallback_exe,
+        'created_at': now_precise(),
+    }
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        log_update('install', f'写 {PENDING_UPDATE_NAME} 失败：{e!r}')
+        return {}
+    return payload
+
+
+def _encode_script_text(text):
+    """把批处理文本编码成字节：Windows 优先 ``mbcs``，编不了回退 utf-8/ascii。
+
+    旧实现用 ``ascii`` + ``errors='replace'``，中文用户名路径会变成 ``?``，
+    安装器/重启命令直接失败。这里按系统代码页编码，尽量让 cmd 正确读到中文。
+
+    Returns:
+        ``(bytes, 实际使用的编码名)``
+    """
+    candidates = ('mbcs', 'utf-8') if os.name == 'nt' else ('utf-8', 'mbcs')
+    for encoding in candidates:
+        try:
+            return text.encode(encoding), encoding
+        except (UnicodeEncodeError, LookupError):
+            continue
+    return text.encode('ascii', errors='replace'), 'ascii'
+
+
+def write_install_script(installer_path, app_exe=None, delay_seconds=2):
+    """生成「等程序退出 → 静默装 → 重启」的批处理，并写 pending-update.json。
+
+    用批处理而不是直接 ``Popen`` 串命令，是为了：路径里有空格/中文也不会出错；
     出问题时用户能打开这个 .bat 看到完整命令。
+
+    批处理会：
+    1. 先把 started 时间写进 install-result.txt；
+    2. 静默运行安装器，**立刻**把 ``%ERRORLEVEL%`` 存进变量再写文件；
+    3. 写 finished 时间；
+    4. 重启目标 exe；目标不存在时回退启动当前 exe，避免更新失败后程序消失。
 
     ``app_exe`` 默认由 ``restart_exe_after_update()`` 决定：已安装版重启
     当前 exe（安装目录可能是用户自选的非默认位置），便携版重启安装器目标
-    目录里的新程序；不再是当前进程的 ``sys.executable`` 一刀切。
+    目录里的新程序。
     """
     installer_path = os.path.abspath(installer_path)
     app_exe = os.path.abspath(app_exe or restart_exe_after_update())
+    fallback_exe = os.path.abspath(sys.executable)
+    script_dir = update_dir()
+    os.makedirs(script_dir, exist_ok=True)
+    pending_path, result_path = install_result_paths()
+    _write_pending_update(pending_path, installer_path, app_exe, fallback_exe)
+    script_path = os.path.join(script_dir, 'install-update.bat')
     script = '\r\n'.join([
         '@echo off',
         'rem Generated by ClassManager: wait for exit, silent install, restart',
+        'rem install-result.txt: started / exit / finished; restart with fallback',
         f'timeout /t {int(delay_seconds)} /nobreak >nul',
+        f'set "CM_RESULT={result_path}"',
+        f'>"%CM_RESULT%" echo started=%DATE% %TIME%',
         f'{_bat_quote(installer_path)} /SILENT /CLOSEAPPLICATIONS /NORESTART',
-        f'start "" {_bat_quote(app_exe)}',
+        'set "CM_EXIT=%ERRORLEVEL%"',
+        '>>"%CM_RESULT%" echo exit=%CM_EXIT%',
+        '>>"%CM_RESULT%" echo finished=%DATE% %TIME%',
+        f'if exist {_bat_quote(app_exe)} start "" {_bat_quote(app_exe)}',
+        f'if not exist {_bat_quote(app_exe)} start "" {_bat_quote(fallback_exe)}',
         '',
     ])
-    path = os.path.join(update_dir(), 'install-update.bat')
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    # 只用 ASCII：批处理的编码跟着 cmd 代码页走，中文注释在不同区域设置下会乱码
-    with open(path, 'w', encoding='ascii', errors='replace', newline='\r\n') as f:
-        f.write(script)
-    log_update('install', f'已生成安装脚本：{path}（重启目标：{app_exe}）')
-    return path
+    data, encoding = _encode_script_text(script)
+    with open(script_path, 'wb') as f:
+        f.write(data)
+    log_update(
+        'install',
+        f'已生成安装脚本：{script_path}（编码={encoding}，重启目标：{app_exe}，'
+        f'fallback：{fallback_exe}，pending={pending_path}，result={result_path}）')
+    return script_path
 
 
 def launch_installer(installer_path, app_exe=None, delay_seconds=2):
@@ -614,6 +879,134 @@ def launch_installer(installer_path, app_exe=None, delay_seconds=2):
         raise UpdaterError(f'无法启动安装程序：{e}') from e
     log_update('install', f'已启动安装脚本：{script}')
     return script
+
+
+# ---------------------------------------------------------------- 安装结果校验
+def _read_json_dict(path):
+    """读 JSON 字典；缺失/损坏都返回 ``{}``（静默）。"""
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _read_key_value_file(path):
+    """读批处理写的 ``key=value`` 结果文件；缺失返回 ``{}``。"""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return {}
+    data = {}
+    for line in _decode_text_bytes(raw).splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            data[key.strip().lower()] = value.strip()
+    return data
+
+
+def _install_elapsed_seconds(pending_path, result_path):
+    """安装耗时：用两个现场文件的修改时间差（批处理的 DATE/TIME 受区域设置影响）。"""
+    try:
+        return round(max(0.0, os.path.getmtime(result_path)
+                         - os.path.getmtime(pending_path)), 1)
+    except OSError:
+        return None
+
+
+def _fmt_seconds(seconds):
+    return f'{seconds}s' if seconds is not None else '未知'
+
+
+def consume_install_result():
+    """校验上一次更新是否装成功，并消费掉批处理留下的现场文件。
+
+    读取 ``pending-update.json``（期望版本）与 ``install-result.txt``
+    （started/exit/finished），写 ``[install-result]``，再按
+    ``current_version() == expected_version`` 写 ``[update-success]`` 或
+    ``[update-failed]``；记录完删除两个临时文件。
+
+    Returns:
+        dict: ``found``（是否发现记录）、``success``、``exit_code``、
+        ``expected``、``actual``、``elapsed_s``、``from_version``。
+
+    该函数不会抛异常：读/删失败一律静默，不影响程序启动。
+    """
+    outcome = {
+        'found': False,
+        'success': None,
+        'exit_code': None,
+        'expected': '',
+        'actual': current_version(),
+        'elapsed_s': None,
+        'from_version': '',
+    }
+    try:
+        pending_path, result_path = install_result_paths()
+        pending_exists = os.path.isfile(pending_path)
+        result_exists = os.path.isfile(result_path)
+        if not pending_exists and not result_exists:
+            return outcome
+
+        pending = _read_json_dict(pending_path) if pending_exists else {}
+        raw_result = _read_key_value_file(result_path) if result_exists else {}
+        outcome['found'] = True
+        outcome['from_version'] = str(pending.get('from_version') or '')
+        outcome['expected'] = str(pending.get('expected_version') or '')
+        exit_text = str(raw_result.get('exit') or '').strip()
+        try:
+            exit_code = int(exit_text)
+        except (TypeError, ValueError):
+            exit_code = None
+        outcome['exit_code'] = exit_code
+        if result_exists:
+            outcome['elapsed_s'] = _install_elapsed_seconds(
+                pending_path, result_path)
+
+        log_update(
+            'install-result',
+            f'prev_run={pending.get("run_id") or "未知"} exit={exit_code} '
+            f'expected={outcome["expected"] or "未知"} '
+            f'actual={outcome["actual"]} '
+            f'elapsed={_fmt_seconds(outcome["elapsed_s"])} '
+            f'result_file={"有" if result_exists else "缺失"}')
+
+        success = bool(result_exists) and exit_code == 0 and (
+            not outcome['expected'] or outcome['expected'] == outcome['actual'])
+        outcome['success'] = success
+        if success:
+            log_update(
+                'update-success',
+                f'from={outcome["from_version"] or "未知"} '
+                f'expected={outcome["expected"] or "未知"} '
+                f'actual={outcome["actual"]} '
+                f'elapsed={_fmt_seconds(outcome["elapsed_s"])}')
+        else:
+            if not result_exists:
+                reason = '安装结果文件缺失（安装可能中断）'
+            elif exit_code is None:
+                reason = '没有捕获到安装器退出码'
+            elif exit_code != 0:
+                reason = f'安装器退出码 {exit_code}'
+            else:
+                reason = (f'版本未变（期望 {outcome["expected"] or "未知"}，'
+                          f'实际 {outcome["actual"]}）')
+            log_update(
+                'update-failed',
+                f'from={outcome["from_version"] or "未知"} '
+                f'expected={outcome["expected"] or "未知"} '
+                f'actual={outcome["actual"]} exit={exit_code} reason={reason}')
+    except Exception:                       # noqa: BLE001
+        pass
+    finally:
+        try:
+            pending_path, result_path = install_result_paths()
+            _silent_remove(pending_path)
+            _silent_remove(result_path)
+        except Exception:                   # noqa: BLE001
+            pass
+    return outcome
 
 
 # ---------------------------------------------------------------- 节流

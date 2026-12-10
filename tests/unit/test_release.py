@@ -8,6 +8,8 @@
 import hashlib
 import json
 import os
+import platform
+import re
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,9 +26,10 @@ GUID = '8F3A62C1-4B7E-4A55-9C2D-1A6B7E9F0C31'
 # 这两条 autouse fixture 是硬约束：单测绝不读真实注册表 / 真实 %APPDATA%。
 @pytest.fixture(autouse=True)
 def isolated_update_log(monkeypatch, tmp_dir):
-    """每个用例的 update.log 都落在临时目录。"""
+    """每个用例的 update.log 都落在临时目录，boot 标记也重置。"""
     path = tmp_dir / 'logs' / 'update.log'
     monkeypatch.setattr(updater, 'update_log_path', lambda: str(path))
+    monkeypatch.setattr(updater, '_SESSION_STARTED', False)
     return path
 
 
@@ -518,8 +521,9 @@ class TestInstalledExe:
         text = Path(script).read_text(encoding='ascii')
         installed = os.path.join(str(tmp_dir / 'LA'), 'ClassManager',
                                  'ClassManager.exe')
-        assert installed in text
-        assert str(portable) not in text
+        # 主重启目标是安装目录，便携副本只作为「目标不存在」时的 fallback
+        assert f'if exist "{installed}" start "" "{installed}"' in text
+        assert f'if not exist "{installed}" start "" "{portable}"' in text
 
     def test_launch_installer_uses_installed_exe_by_default(self, monkeypatch,
                                                             tmp_dir):
@@ -539,8 +543,8 @@ class TestInstalledExe:
         text = Path(script).read_text(encoding='ascii')
         installed = os.path.join(str(tmp_dir / 'LA'), 'ClassManager',
                                  'ClassManager.exe')
-        assert installed in text
-        assert str(portable) not in text
+        assert f'if exist "{installed}" start "" "{installed}"' in text
+        assert f'if not exist "{installed}" start "" "{portable}"' in text
 
     def test_explicit_app_exe_wins(self, monkeypatch, tmp_dir):
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
@@ -639,9 +643,14 @@ class TestInstallScript:
 class _FakeHTTPResponse:
     """只实现 download/fetch 用到的那几个方法，不联网。"""
 
-    def __init__(self, data):
+    def __init__(self, data, url=None, status=200):
         self._data = bytes(data)
         self.headers = {'Content-Length': str(len(self._data))}
+        self.status = status
+        self._url = url or ''
+
+    def geturl(self):
+        return self._url
 
     def read(self, amount=-1):
         if amount is None or amount < 0:
@@ -655,6 +664,16 @@ class _FakeHTTPResponse:
 
     def __exit__(self, *exc_info):
         return False
+
+
+def _decode_script(data):
+    """按批处理可能的编码解码，供断言中文路径用。"""
+    for encoding in ('utf-8', 'mbcs', 'gbk'):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode('latin-1', errors='replace')
 
 
 class TestUpdateLog:
@@ -794,3 +813,325 @@ class TestUpdateLog:
         text = _read_log(isolated_update_log)
         assert '[install-failed]' in text
         assert 'Traceback' in text
+
+
+# ---------------------------------------------------------------- run id / 启动环境头
+class TestRunIdAndSession:
+    def test_run_id_is_8_hex(self):
+        assert re.fullmatch(r'[0-9a-f]{8}', updater.RUN_ID)
+
+    def test_every_line_has_run_id_and_millisecond_time(self, isolated_update_log):
+        updater.log_update('one', 'first')
+        updater.log_update('two', 'second')
+        lines = _read_log(isolated_update_log).splitlines()
+        assert len(lines) == 2
+        pattern = re.compile(
+            r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} '
+            rf'\[run={updater.RUN_ID}\] \[(one|two)\] ')
+        assert all(pattern.match(line) for line in lines), lines
+
+    def test_same_process_lines_share_run_id(self, isolated_update_log):
+        updater.log_update('a', 'x')
+        updater.log_update('b', 'y')
+        text = _read_log(isolated_update_log)
+        assert text.count(f'[run={updater.RUN_ID}]') == 2
+
+    def test_simulated_other_process_gets_new_run_id(self, monkeypatch,
+                                                     isolated_update_log):
+        monkeypatch.setattr(updater, 'RUN_ID', 'deadbeef')
+        updater.log_update('a', 'x')
+        assert '[run=deadbeef]' in _read_log(isolated_update_log)
+
+    def test_session_start_only_once_and_has_environment(self,
+                                                         isolated_update_log):
+        assert updater.log_session_start() is True
+        assert updater.log_session_start() is False
+        text = _read_log(isolated_update_log)
+        assert text.count('[boot]') == 1
+        boot = text.split('[boot]', 1)[1]
+        for key in ('version=', 'exe=', 'installed=', 'method=', 'reason=',
+                    'platform=', 'arch=', 'pid=',
+                    'appdata=', 'localappdata=', 'temp=', 'now='):
+            assert key in boot, key
+
+    def test_session_start_has_no_hostname(self, isolated_update_log):
+        updater.log_session_start()
+        text = _read_log(isolated_update_log)
+        node = platform.node()
+        if node:
+            assert node not in text
+
+
+# ---------------------------------------------------------------- URL 脱敏
+class TestSafeUrl:
+    def test_strips_query_fragment_and_userinfo(self):
+        url = 'https://user:token@example.com/a/b?token=SECRET&sig=x#frag'
+        assert updater.safe_url(url) == 'https://example.com/a/b'
+
+    def test_keeps_port(self):
+        assert (updater.safe_url('https://example.com:8443/x?y=1')
+                == 'https://example.com:8443/x')
+
+    def test_empty(self):
+        assert updater.safe_url('') == ''
+        assert updater.safe_url(None) == ''
+
+    def test_non_standard_url_drops_query(self):
+        assert updater.safe_url('foo?bar=1#x') == 'foo'
+
+
+# ---------------------------------------------------------------- HTTP 明细
+class TestHttpLogging:
+    def test_fetch_success_logs_status_final_url_elapsed(self, monkeypatch,
+                                                         isolated_update_log):
+        payload = {'tag_name': 'v1.0.2', 'assets': []}
+        final_url = ('https://api.github.com/repos/x/y/releases/latest'
+                     '?access_token=SECRET')
+        monkeypatch.setattr(
+            updater, '_open',
+            lambda url, timeout: _FakeHTTPResponse(
+                json.dumps(payload).encode('utf-8'), url=final_url,
+                status=200))
+        info = updater.fetch_latest_release()
+        assert info['version'] == '1.0.2'
+        text = _read_log(isolated_update_log)
+        assert 'HTTP 200' in text
+        assert 'api.github.com' in text
+        assert 'elapsed=' in text
+        assert 'version=1.0.2' in text
+        assert 'SECRET' not in text
+
+    def test_fetch_network_failure_logs_type_and_elapsed(self, monkeypatch,
+                                                         isolated_update_log):
+        def boom(url, timeout):
+            raise urllib.error.URLError('no network')
+
+        monkeypatch.setattr(updater, '_open', boom)
+        with pytest.raises(updater.UpdaterError):
+            updater.fetch_latest_release()
+        text = _read_log(isolated_update_log)
+        assert 'elapsed=' in text
+        assert 'type=URLError' in text
+
+    def test_fetch_http_error_logs_code(self, monkeypatch,
+                                        isolated_update_log):
+        def boom(url, timeout):
+            raise urllib.error.HTTPError(url, 403, 'Forbidden', {}, None)
+
+        monkeypatch.setattr(updater, '_open', boom)
+        with pytest.raises(updater.UpdaterError):
+            updater.fetch_latest_release()
+        assert 'http=403' in _read_log(isolated_update_log)
+
+    def test_download_success_logs_bytes_elapsed_speed_disk_free(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        payload = b'MZ' * 16
+        final_url = 'https://objects.example/path/file.exe?sig=SECRET'
+        monkeypatch.setattr(
+            updater, '_open',
+            lambda url, timeout: _FakeHTTPResponse(
+                payload, url=final_url, status=200))
+        dest = tmp_dir / 'download' / 'setup.exe'
+        updater.download_asset(final_url, str(dest))
+        assert dest.read_bytes() == payload
+        text = _read_log(isolated_update_log)
+        assert 'HTTP 200' in text
+        assert 'content_length=' in text
+        assert 'disk_free=' in text
+        assert f'bytes={len(payload)}' in text
+        assert 'elapsed=' in text
+        assert 'speed=' in text
+        assert 'SECRET' not in text
+
+    def test_download_failure_logs_errno_and_winerror(self, monkeypatch,
+                                                      tmp_dir,
+                                                      isolated_update_log):
+        def boom(url, timeout):
+            exc = OSError(28, 'No space left on device')
+            exc.winerror = 112
+            raise exc
+
+        monkeypatch.setattr(updater, '_open', boom)
+        dest = tmp_dir / 'download' / 'setup.exe'
+        with pytest.raises(updater.UpdaterError):
+            updater.download_asset('https://example.invalid/x.exe', str(dest))
+        text = _read_log(isolated_update_log)
+        assert 'type=OSError' in text
+        assert 'errno=28' in text
+        assert 'winerror=112' in text
+        assert 'elapsed=' in text
+
+    def test_download_http_error_logs_code(self, monkeypatch, tmp_dir,
+                                           isolated_update_log):
+        def boom(url, timeout):
+            raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+
+        monkeypatch.setattr(updater, '_open', boom)
+        dest = tmp_dir / 'download' / 'setup.exe'
+        with pytest.raises(updater.UpdaterError):
+            updater.download_asset('https://example.invalid/x.exe', str(dest))
+        assert 'http=404' in _read_log(isolated_update_log)
+
+
+# ---------------------------------------------------------------- 安装现场文件
+class TestInstallArtifacts:
+    def _script(self, monkeypatch, tmp_dir, installer_name, app_exe=None):
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
+        return updater.write_install_script(
+            str(tmp_dir / installer_name), app_exe=app_exe)
+
+    def test_pending_update_json_fields(self, monkeypatch, tmp_dir):
+        monkeypatch.setenv('CLASSMANAGER_VERSION', '1.2.3')
+        script = self._script(monkeypatch, tmp_dir,
+                              'ClassManager-Setup-1.2.4.exe')
+        pending_path, result_path = updater.install_result_paths()
+        data = json.loads(Path(pending_path).read_text(encoding='utf-8'))
+        assert data['run_id'] == updater.RUN_ID
+        assert data['from_version'] == '1.2.3'
+        assert data['expected_version'] == '1.2.4'
+        assert data['installer_path'].endswith('ClassManager-Setup-1.2.4.exe')
+        assert data['restart_exe']
+        assert data['created_at']
+        text = _decode_script(Path(script).read_bytes())
+        assert str(result_path) in text
+
+    def test_expected_version_empty_when_renamed(self, monkeypatch, tmp_dir):
+        self._script(monkeypatch, tmp_dir, 'setup-renamed.exe')
+        pending_path, _result_path = updater.install_result_paths()
+        data = json.loads(Path(pending_path).read_text(encoding='utf-8'))
+        assert data['expected_version'] == ''
+
+    def test_batch_captures_exit_immediately_and_fallback_restart(
+            self, monkeypatch, tmp_dir):
+        script = self._script(monkeypatch, tmp_dir,
+                              'ClassManager-Setup-1.2.4.exe')
+        text = _decode_script(Path(script).read_bytes())
+        install_pos = text.index('ClassManager-Setup-1.2.4.exe" /SILENT')
+        capture_pos = text.index('set "CM_EXIT=%ERRORLEVEL%"')
+        write_pos = text.index('echo exit=%CM_EXIT%')
+        assert install_pos < capture_pos < write_pos
+        assert 'started=' in text and 'finished=' in text
+        assert 'if exist' in text and 'if not exist' in text
+        assert os.path.abspath(updater.sys.executable) in text
+
+    def test_chinese_path_not_replaced_by_question_marks(self, monkeypatch,
+                                                         tmp_dir):
+        text = 'start "" "C:\\Users\\张三\\ClassManager.exe"'
+        data, _encoding = updater._encode_script_text(text)
+        assert b'?' not in data
+        decoded = _decode_script(data)
+        assert '张三' in decoded
+        assert '?' not in decoded
+
+        script = self._script(
+            monkeypatch, tmp_dir,
+            '安装包/ClassManager-Setup-1.2.4.exe',
+            app_exe=str(tmp_dir / '张三' / 'ClassManager.exe'))
+        decoded_script = _decode_script(Path(script).read_bytes())
+        assert '安装包' in decoded_script
+        assert '张三' in decoded_script
+        assert '?' not in decoded_script
+
+
+# ---------------------------------------------------------------- 安装结果消费
+class TestConsumeInstallResult:
+    def _setup(self, monkeypatch, tmp_dir, pending=None, result=None):
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        pending_path, result_path = updater.install_result_paths()
+        Path(pending_path).parent.mkdir(parents=True, exist_ok=True)
+        if pending is not None:
+            text = pending if isinstance(pending, str) else json.dumps(
+                pending, ensure_ascii=False)
+            Path(pending_path).write_text(text, encoding='utf-8')
+        if result is not None:
+            Path(result_path).write_text(result, encoding='utf-8')
+        return pending_path, result_path
+
+    def test_success_when_expected_matches_actual(self, monkeypatch, tmp_dir,
+                                                  isolated_update_log):
+        monkeypatch.setenv('CLASSMANAGER_VERSION', '1.2.4')
+        pending_path, result_path = self._setup(
+            monkeypatch, tmp_dir,
+            {'run_id': 'abcd1234', 'from_version': '1.2.3',
+             'expected_version': '1.2.4'},
+            'started=22:30:00.00\r\nexit=0\r\nfinished=22:31:00.00\r\n')
+        outcome = updater.consume_install_result()
+        assert outcome['found'] is True
+        assert outcome['success'] is True
+        assert outcome['exit_code'] == 0
+        assert outcome['expected'] == '1.2.4'
+        assert outcome['actual'] == '1.2.4'
+        assert outcome['from_version'] == '1.2.3'
+        text = _read_log(isolated_update_log)
+        assert '[install-result]' in text
+        assert '[update-success]' in text
+        assert 'prev_run=abcd1234' in text
+        assert not Path(pending_path).exists()
+        assert not Path(result_path).exists()
+
+    def test_failure_when_version_unchanged(self, monkeypatch, tmp_dir,
+                                            isolated_update_log):
+        monkeypatch.setenv('CLASSMANAGER_VERSION', '1.2.3')
+        self._setup(
+            monkeypatch, tmp_dir,
+            {'run_id': 'abcd1234', 'from_version': '1.2.3',
+             'expected_version': '1.2.4'},
+            'started=x\r\nexit=0\r\nfinished=y\r\n')
+        outcome = updater.consume_install_result()
+        assert outcome['success'] is False
+        text = _read_log(isolated_update_log)
+        assert '[update-failed]' in text
+        assert '版本未变' in text
+
+    def test_failure_when_installer_exit_nonzero(self, monkeypatch, tmp_dir,
+                                                 isolated_update_log):
+        monkeypatch.setenv('CLASSMANAGER_VERSION', '1.2.4')
+        self._setup(
+            monkeypatch, tmp_dir,
+            {'from_version': '1.2.3', 'expected_version': '1.2.4'},
+            'started=x\r\nexit=5\r\nfinished=y\r\n')
+        outcome = updater.consume_install_result()
+        assert outcome['exit_code'] == 5
+        assert outcome['success'] is False
+        assert '安装器退出码 5' in _read_log(isolated_update_log)
+
+    def test_missing_files_is_silent(self, monkeypatch, tmp_dir,
+                                     isolated_update_log):
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        outcome = updater.consume_install_result()
+        assert outcome['found'] is False
+        assert outcome['success'] is None
+        assert '[install-result]' not in _read_log(isolated_update_log)
+
+    def test_corrupt_pending_json_is_consumed_silently(self, monkeypatch,
+                                                       tmp_dir,
+                                                       isolated_update_log):
+        monkeypatch.setenv('CLASSMANAGER_VERSION', '1.2.4')
+        pending_path, result_path = self._setup(
+            monkeypatch, tmp_dir, '{not valid json', 'exit=0\r\n')
+        outcome = updater.consume_install_result()      # 不抛异常
+        assert outcome['found'] is True
+        assert outcome['expected'] == ''
+        text = _read_log(isolated_update_log)
+        assert '[install-result]' in text
+        assert '[update-success]' in text
+        assert not Path(pending_path).exists()
+        assert not Path(result_path).exists()
+
+    def test_pending_without_result_logs_failure(self, monkeypatch, tmp_dir,
+                                                 isolated_update_log):
+        pending_path, _result_path = self._setup(
+            monkeypatch, tmp_dir,
+            {'from_version': '1.2.3', 'expected_version': '1.2.4'})
+        outcome = updater.consume_install_result()
+        assert outcome['found'] is True
+        assert outcome['success'] is False
+        text = _read_log(isolated_update_log)
+        assert '[install-result]' in text
+        assert '[update-failed]' in text
+        assert '结果文件缺失' in text
+        assert not Path(pending_path).exists()

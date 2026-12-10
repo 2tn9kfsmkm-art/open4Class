@@ -195,6 +195,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         """
         try:
             from services import updater
+            # 先消费上次更新的安装结果（版本校验），再写本进程启动环境头
+            updater.consume_install_result()
+            updater.log_session_start()
             status = updater.log_installation_status()
             if not updater.auto_check_allowed():
                 updater.log_update(
