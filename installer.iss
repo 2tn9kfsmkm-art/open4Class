@@ -61,6 +61,21 @@ Name: "{group}\{#APPNAME}"; Filename: "{app}\{#APPEXE}"
 Name: "{group}\卸载 {#APPNAME}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#APPNAME}"; Filename: "{app}\{#APPEXE}"; Tasks: desktopicon
 
+; 安装标记：只有安装器才会写这个文件（便携包没有），程序据此判定「安装版」。
+; 注意不要把它预置进 build\main.dist，否则便携包也会被误判成安装版。
+; 升级安装时 Inno 会覆盖这里的值，root 始终指向本次安装目录。
+[INI]
+Filename: "{app}\install-info.ini"; Section: "ClassManager"; Key: "root"; String: "{app}"
+Filename: "{app}\install-info.ini"; Section: "ClassManager"; Key: "app_id"; String: "8F3A62C1-4B7E-4A55-9C2D-1A6B7E9F0C31"
+Filename: "{app}\install-info.ini"; Section: "ClassManager"; Key: "marker"; String: "1"
+
+; 安装标记（注册表）：程序判定安装版时的第二判据。
+; uninsdeletekey：卸载时连同整个 HKCU\Software\ClassManager 一起删掉。
+; 升级安装会覆盖刷新 InstallPath/AppId。
+[Registry]
+Root: HKCU; Subkey: "Software\ClassManager"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\ClassManager"; ValueType: string; ValueName: "AppId"; ValueData: "8F3A62C1-4B7E-4A55-9C2D-1A6B7E9F0C31"; Flags: uninsdeletekey
+
 [Run]
 Filename: "{app}\{#APPEXE}"; Description: "立即启动"; Flags: nowait postinstall skipifsilent
 

@@ -5,13 +5,75 @@
 网络与真实下载不在单测里跑（会打 GitHub）。
 """
 
+import hashlib
+import json
 import os
+import urllib.error
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from core import release
 from services import updater
+
+GUID = '8F3A62C1-4B7E-4A55-9C2D-1A6B7E9F0C31'
+
+
+# ---------------------------------------------------------------- 测试隔离
+# 这两条 autouse fixture 是硬约束：单测绝不读真实注册表 / 真实 %APPDATA%。
+@pytest.fixture(autouse=True)
+def isolated_update_log(monkeypatch, tmp_dir):
+    """每个用例的 update.log 都落在临时目录。"""
+    path = tmp_dir / 'logs' / 'update.log'
+    monkeypatch.setattr(updater, 'update_log_path', lambda: str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
+def no_real_registry(monkeypatch):
+    """默认当作没有安装注册表；需要注册表兜底的用例自己再 monkeypatch。"""
+    monkeypatch.setattr(updater, 'registry_install_path', lambda: '')
+
+
+def _make_exe(path):
+    """造一个假的 exe 文件（is_installed_build 只关心路径，不读内容）。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'MZ')
+    return path
+
+
+def _write_marker(directory, *, root=None, app_id=GUID, marker='1',
+                  section='ClassManager'):
+    """写 install-info.ini（与 installer.iss 的 [INI] 格式一致）。"""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    lines = [f'[{section}]']
+    if root is not None:
+        lines.append(f'root={root}')
+    if app_id is not None:
+        lines.append(f'app_id={app_id}')
+    if marker is not None:
+        lines.append(f'marker={marker}')
+    path = directory / updater.INSTALL_MARKER_NAME
+    path.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-8')
+    return path
+
+
+def _use_exe(monkeypatch, tmp_dir, *parts, localappdata=None):
+    """把 sys.executable 指到 tmp_dir/parts，并设置 LOCALAPPDATA。"""
+    exe = _make_exe(tmp_dir.joinpath(*parts))
+    monkeypatch.setattr(updater.sys, 'executable', str(exe))
+    monkeypatch.setenv('LOCALAPPDATA', str(localappdata or (tmp_dir / 'LA')))
+    return exe
+
+
+def _read_log(path):
+    try:
+        return Path(path).read_text(encoding='utf-8')
+    except OSError:
+        return ''
 
 
 # ---------------------------------------------------------------- 版本
@@ -209,59 +271,346 @@ class TestCurrentVersion:
 
 
 # ---------------------------------------------------------------- 安装版判定
-class TestIsInstalledBuild:
-    def test_python_exe_is_not_installed(self, monkeypatch, tmp_dir):
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
-        monkeypatch.setattr(updater.sys, 'executable', str(tmp_dir / 'python.exe'))
-        assert not updater.is_installed_build()
+class TestInstallMarker:
+    """第一判据：{app}\\install-info.ini（只有安装器会写）。"""
+
+    def test_marker_match_is_installed(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'Installed', 'ClassManager.exe')
+        _write_marker(exe.parent, root=str(exe.parent))
+        status = updater.installation_status()
+        assert status['installed'] is True
+        assert status['method'] == 'marker'
+        assert str(exe.parent) in status['reason']
+
+    def test_marker_match_works_with_renamed_exe(self, monkeypatch, tmp_dir):
+        # 不按 exe 文件名判断：安装目录里的 exe 被重命名也仍是安装版。
+        exe = _use_exe(monkeypatch, tmp_dir, 'Installed', 'renamed-anything.exe')
+        _write_marker(exe.parent, root=str(exe.parent))
+        assert updater.is_installed_build()
+
+    def test_marker_root_mismatch_is_portable(self, monkeypatch, tmp_dir):
+        # 便携版里带着别人安装时写的标记：root 和当前程序目录不一致，不能信。
+        exe = _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        _write_marker(exe.parent, root=str(tmp_dir / 'somewhere-else'))
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert status['method'] == 'portable'
+        assert 'root 与程序目录不一致' in ' '.join(status['checks'])
+
+    def test_marker_wrong_app_id_falls_through_to_path(self, monkeypatch, tmp_dir):
+        # app_id 不是本程序的标记不可信；但 exe 仍在已知安装目录，按路径兜底。
+        exe = _use_exe(monkeypatch, tmp_dir, 'LA', 'ClassManager',
+                       'ClassManager.exe')
+        _write_marker(exe.parent, root=str(exe.parent), app_id='deadbeef')
+        status = updater.installation_status()
+        assert status['installed'] is True
+        assert status['method'] == 'path'
+        assert 'app_id' in ' '.join(status['checks'])
+
+    def test_marker_without_marker_flag_is_ignored(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        _write_marker(exe.parent, root=str(exe.parent), marker='0')
+        assert updater.is_installed_build() is False
+
+    def test_marker_written_with_bom_and_crlf_is_read(self, monkeypatch, tmp_dir):
+        # installer.iss 写出的 INI 可能是 UTF-8 BOM / CRLF。
+        exe = _use_exe(monkeypatch, tmp_dir, 'Installed', 'ClassManager.exe')
+        path = exe.parent / updater.INSTALL_MARKER_NAME
+        path.write_bytes(
+            b'\xef\xbb\xbf[ClassManager]\r\n'
+            + f'root={exe.parent}\r\n'.encode('utf-8')
+            + f'app_id={GUID}\r\nmarker=1\r\n'.encode('utf-8'))
+        assert updater.is_installed_build()
+
+
+class TestRegistryFallback:
+    """第二判据：HKCU\\Software\\ClassManager\\InstallPath。"""
+
+    def test_registry_match_is_installed(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'custom-install-dir',
+                       'ClassManager.exe')
+        monkeypatch.setattr(updater, 'registry_install_path',
+                            lambda: str(exe.parent))
+        status = updater.installation_status()
+        assert status['installed'] is True
+        assert status['method'] == 'registry'
+        assert status['registry_value'] == str(exe.parent)
+
+    def test_registry_mismatch_is_portable(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        monkeypatch.setattr(updater, 'registry_install_path',
+                            lambda: str(tmp_dir / 'LA' / 'ClassManager'))
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert status['method'] == 'portable'
+
+    def test_registry_read_failure_is_silent(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+
+        def boom():
+            raise OSError('registry unavailable')
+
+        monkeypatch.setattr(updater, 'registry_install_path', boom)
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert any('注册表读取异常' in item for item in status['checks'])
+
+
+class TestKnownPathFallback:
+    """第三判据：exe 目录 == %LOCALAPPDATA%\\ClassManager。"""
 
     def test_exe_under_localappdata_is_installed(self, monkeypatch, tmp_dir):
-        root = tmp_dir / 'ClassManager'
-        root.mkdir()
-        exe = root / 'ClassManager.exe'
-        exe.write_bytes(b'MZ')
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
-        monkeypatch.setattr(updater.sys, 'executable', str(exe))
-        assert updater.is_installed_build()
+        _use_exe(monkeypatch, tmp_dir, 'LA', 'ClassManager', 'ClassManager.exe')
+        status = updater.installation_status()
+        assert status['installed'] is True
+        assert status['method'] == 'path'
 
     def test_setup_named_exe_in_install_dir_is_installed(self, monkeypatch, tmp_dir):
         # 更新包下载后可能保留下载文件名（安装器原名），仍是安装版。
-        root = tmp_dir / 'ClassManager'
-        root.mkdir()
-        exe = root / 'ClassManager-Setup-1.2.0.exe'
-        exe.write_bytes(b'MZ')
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
-        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        _use_exe(monkeypatch, tmp_dir, 'LA', 'ClassManager',
+                 'ClassManager-Setup-1.2.0.exe')
         assert updater.is_installed_build()
 
     def test_any_renamed_exe_in_install_dir_is_installed(self, monkeypatch, tmp_dir):
-        # 不再有文件名白名单：安装目录里的任意 exe 名都算安装版。
-        root = tmp_dir / 'ClassManager'
-        root.mkdir()
-        exe = root / 'user-renamed-anything.exe'
-        exe.write_bytes(b'MZ')
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
-        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        _use_exe(monkeypatch, tmp_dir, 'LA', 'ClassManager',
+                 'user-renamed-anything.exe')
         assert updater.is_installed_build()
 
+
+class TestPortableDetection:
     def test_portable_copy_is_not_installed(self, monkeypatch, tmp_dir):
-        root = tmp_dir / 'somewhere'
-        root.mkdir()
-        exe = root / 'ClassManager.exe'
-        exe.write_bytes(b'MZ')
-        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
-        monkeypatch.setattr(updater.sys, 'executable', str(exe))
+        exe = _use_exe(monkeypatch, tmp_dir, 'somewhere', 'ClassManager.exe')
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert status['method'] == 'portable'
+        assert '便携' in status['reason']
+        assert status['exe_dir'] == str(exe.parent)
+
+    def test_setup_named_exe_outside_install_dir_is_portable(self, monkeypatch,
+                                                             tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'somewhere',
+                 'ClassManager-Setup-1.2.0.exe')
         assert not updater.is_installed_build()
 
-    def test_setup_named_exe_outside_install_dir_is_portable(self, monkeypatch, tmp_dir):
-        # 便携副本即使带着安装器文件名，也因目录不对被排除。
-        root = tmp_dir / 'somewhere'
-        root.mkdir()
-        exe = root / 'ClassManager-Setup-1.2.0.exe'
-        exe.write_bytes(b'MZ')
+    def test_python_exe_is_not_installed(self, monkeypatch, tmp_dir):
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
-        monkeypatch.setattr(updater.sys, 'executable', str(exe))
-        assert not updater.is_installed_build()
+        monkeypatch.setattr(updater.sys, 'executable',
+                            str(tmp_dir / 'python.exe'))
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert status['method'] == 'portable'
+
+
+class TestInstallationStatus:
+    REQUIRED = ('installed', 'method', 'reason', 'exe_dir', 'expected_root',
+                'marker_path', 'registry_path')
+
+    def test_required_keys_present(self, monkeypatch, tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        status = updater.installation_status()
+        for key in self.REQUIRED:
+            assert key in status, key
+        assert status['expected_root'] == os.path.join(
+            str(tmp_dir / 'LA'), 'ClassManager')
+        assert status['marker_path'].endswith(updater.INSTALL_MARKER_NAME)
+        assert 'Software\\ClassManager' in status['registry_path']
+
+    def test_diagnostic_checks_record_reason(self, monkeypatch, tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        status = updater.installation_status()
+        assert status['reason']
+        assert len(status['checks']) >= 3
+
+    def test_never_raises_on_broken_environment(self, monkeypatch, tmp_dir):
+        def boom():
+            raise RuntimeError('no exe')
+
+        monkeypatch.setattr(updater, 'install_dir', boom)
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert '无法确定程序目录' in status['reason']
+
+    def test_without_localappdata_is_portable(self, monkeypatch, tmp_dir):
+        monkeypatch.delenv('LOCALAPPDATA', raising=False)
+        monkeypatch.setattr(updater.sys, 'executable',
+                            str(tmp_dir / 'portable' / 'ClassManager.exe'))
+        status = updater.installation_status()
+        assert status['installed'] is False
+        assert status['expected_root'] == ''
+        assert any('LOCALAPPDATA' in item for item in status['checks'])
+
+
+class TestCanonicalPath:
+    def test_same_path_handles_relative_and_dot(self, monkeypatch, tmp_dir):
+        root = tmp_dir / 'Install'
+        root.mkdir()
+        relative = os.path.join(str(tmp_dir), 'Install', '.')
+        assert updater.same_path(str(root), relative)
+
+    def test_same_path_rejects_different_dirs(self, tmp_dir):
+        left = tmp_dir / 'a'
+        right = tmp_dir / 'b'
+        left.mkdir()
+        right.mkdir()
+        assert not updater.same_path(str(left), str(right))
+
+    def test_canonical_path_is_normcased(self, tmp_dir):
+        root = tmp_dir / 'x'
+        root.mkdir()
+        assert updater.canonical_path(str(root)) == updater.canonical_path(
+            str(root) + os.sep + '.')
+
+    def test_same_path_empty_is_false(self):
+        assert not updater.same_path('', '')
+        assert not updater.same_path('', 'x')
+
+
+# ---------------------------------------------------------------- 自动检查门槛
+class TestAutoCheckAllowed:
+    def test_source_run_is_not_allowed(self, monkeypatch, tmp_dir):
+        monkeypatch.setattr(updater.sys, 'executable',
+                            str(tmp_dir / 'python.exe'))
+        assert updater.auto_check_allowed() is False
+        assert '源码运行' in updater.auto_check_skip_reason()
+
+    def test_pythonw_run_is_not_allowed(self, monkeypatch, tmp_dir):
+        monkeypatch.setattr(updater.sys, 'executable',
+                            str(tmp_dir / 'pythonw.exe'))
+        assert updater.auto_check_allowed() is False
+
+    def test_portable_packaged_build_still_allowed(self, monkeypatch, tmp_dir):
+        # 核心回归：被判定成便携版（is_installed_build False）的打包版
+        # 也必须能发起自动检查，否则旧安装器漏写标记的安装版永远收不到更新。
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        assert updater.is_installed_build() is False
+        assert updater.auto_check_allowed() is True
+
+    def test_installed_build_is_allowed(self, monkeypatch, tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'LA', 'ClassManager', 'ClassManager.exe')
+        assert updater.is_installed_build() is True
+        assert updater.auto_check_allowed() is True
+
+    def test_frozen_flag_wins_over_exe_name(self, monkeypatch, tmp_dir):
+        monkeypatch.setattr(updater.sys, 'executable',
+                            str(tmp_dir / 'python.exe'))
+        monkeypatch.setattr(updater.sys, 'frozen', True, raising=False)
+        assert updater.auto_check_allowed() is True
+
+
+# ---------------------------------------------------------------- 重启目标
+class TestInstalledExe:
+    def test_points_into_localappdata(self, monkeypatch, tmp_dir):
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir))
+        expected = os.path.join(str(tmp_dir), 'ClassManager', 'ClassManager.exe')
+        assert updater.installed_exe() == expected
+
+    def test_empty_without_localappdata(self, monkeypatch):
+        monkeypatch.delenv('LOCALAPPDATA', raising=False)
+        assert updater.installed_exe() == ''
+
+    def test_install_script_restarts_installed_exe_not_portable_copy(
+            self, monkeypatch, tmp_dir):
+        portable = _use_exe(monkeypatch, tmp_dir, 'portable',
+                            'ClassManager.exe')
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        script = updater.write_install_script('C:\\Temp\\setup.exe')
+        text = Path(script).read_text(encoding='ascii')
+        installed = os.path.join(str(tmp_dir / 'LA'), 'ClassManager',
+                                 'ClassManager.exe')
+        assert installed in text
+        assert str(portable) not in text
+
+    def test_launch_installer_uses_installed_exe_by_default(self, monkeypatch,
+                                                            tmp_dir):
+        portable = _use_exe(monkeypatch, tmp_dir, 'portable',
+                            'ClassManager.exe')
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        calls = []
+
+        def fake_popen(args, **kwargs):
+            calls.append(args)
+            return object()
+
+        monkeypatch.setattr(updater.subprocess, 'Popen', fake_popen)
+        script = updater.launch_installer('C:\\Temp\\setup.exe')
+        assert calls, 'launch_installer 应该拉起安装脚本'
+        text = Path(script).read_text(encoding='ascii')
+        installed = os.path.join(str(tmp_dir / 'LA'), 'ClassManager',
+                                 'ClassManager.exe')
+        assert installed in text
+        assert str(portable) not in text
+
+    def test_explicit_app_exe_wins(self, monkeypatch, tmp_dir):
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        script = updater.write_install_script(
+            'C:\\Temp\\setup.exe',
+            app_exe=str(tmp_dir / 'custom' / 'Other.exe'))
+        text = Path(script).read_text(encoding='ascii')
+        assert 'Other.exe' in text
+
+    # ---- 自定义安装目录：已安装版必须重启当前 exe，而不是默认目录 ----
+    def _default_installed_exe(self, tmp_dir):
+        return os.path.join(str(tmp_dir / 'LA'), 'ClassManager',
+                            'ClassManager.exe')
+
+    def test_restart_exe_for_installed_custom_dir(self, monkeypatch, tmp_dir):
+        # 安装时用户把目录选到了别处：注册表指向该目录 ⇒ is_installed_build True
+        exe = _use_exe(monkeypatch, tmp_dir, 'CustomInstall',
+                       'ClassManager.exe')
+        monkeypatch.setattr(updater, 'registry_install_path',
+                            lambda: str(exe.parent))
+        restart = updater.restart_exe_after_update()
+        assert os.path.normcase(restart) == os.path.normcase(str(exe))
+        assert os.path.normcase(restart) != os.path.normcase(
+            self._default_installed_exe(tmp_dir))
+
+    def test_restart_exe_for_installed_custom_dir_via_marker(self, monkeypatch,
+                                                             tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'MarkerInstall',
+                       'renamed.exe')
+        _write_marker(exe.parent, root=str(exe.parent))
+        restart = updater.restart_exe_after_update()
+        assert os.path.normcase(restart) == os.path.normcase(str(exe))
+
+    def test_restart_exe_for_portable_uses_install_target(self, monkeypatch,
+                                                          tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        assert updater.is_installed_build() is False
+        restart = updater.restart_exe_after_update()
+        assert os.path.normcase(restart) == os.path.normcase(
+            self._default_installed_exe(tmp_dir))
+
+    def test_install_script_installed_custom_dir_restarts_current_exe(
+            self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'CustomInstall',
+                       'ClassManager.exe')
+        monkeypatch.setattr(updater, 'registry_install_path',
+                            lambda: str(exe.parent))
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        script = updater.write_install_script('C:\\Temp\\setup.exe')
+        text = Path(script).read_text(encoding='ascii')
+        assert str(exe) in text
+        assert self._default_installed_exe(tmp_dir) not in text
+
+    def test_launch_installer_installed_custom_dir_restarts_current_exe(
+            self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'CustomInstall',
+                       'ClassManager.exe')
+        monkeypatch.setattr(updater, 'registry_install_path',
+                            lambda: str(exe.parent))
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        monkeypatch.setattr(updater.subprocess, 'Popen',
+                            lambda *a, **k: object())
+        script = updater.launch_installer('C:\\Temp\\setup.exe')
+        text = Path(script).read_text(encoding='ascii')
+        assert str(exe) in text
+        assert self._default_installed_exe(tmp_dir) not in text
 
 
 # ---------------------------------------------------------------- 安装脚本
@@ -284,3 +633,164 @@ class TestInstallScript:
         script = updater.write_install_script('bad"quote.exe', 'app".exe')
         text = open(script, 'rb').read().decode('ascii')
         assert '"quote' not in text
+
+
+# ---------------------------------------------------------------- 更新日志
+class _FakeHTTPResponse:
+    """只实现 download/fetch 用到的那几个方法，不联网。"""
+
+    def __init__(self, data):
+        self._data = bytes(data)
+        self.headers = {'Content-Length': str(len(self._data))}
+
+    def read(self, amount=-1):
+        if amount is None or amount < 0:
+            chunk, self._data = self._data, b''
+            return chunk
+        chunk, self._data = self._data[:amount], self._data[amount:]
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class TestUpdateLog:
+    def test_log_writes_stage_and_message(self, isolated_update_log):
+        updater.log_update('check', 'hello')
+        text = _read_log(isolated_update_log)
+        assert '[check]' in text
+        assert 'hello' in text
+
+    def test_log_failure_is_silent(self, monkeypatch, tmp_dir):
+        blocker = tmp_dir / 'blocker'
+        blocker.write_text('not a directory', encoding='utf-8')
+        monkeypatch.setattr(
+            updater, 'update_log_path',
+            lambda: str(blocker / 'update.log'))
+        updater.log_update('check', 'boom')     # 不抛异常就算通过
+
+    def test_log_rotates_when_oversized(self, monkeypatch, isolated_update_log):
+        updater.log_update('first', 'old line')
+        monkeypatch.setattr(updater, 'UPDATE_LOG_MAX_BYTES', 0)
+        updater.log_update('second', 'new line')
+        text = _read_log(isolated_update_log)
+        assert 'old line' not in text
+        assert 'new line' in text
+
+    def test_installation_status_is_logged(self, monkeypatch, tmp_dir,
+                                           isolated_update_log):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        status = updater.log_installation_status()
+        assert status['installed'] is False
+        text = _read_log(isolated_update_log)
+        assert '[detect]' in text
+        assert 'method=portable' in text
+
+    def test_fetch_failure_logs_stage_and_stack(self, monkeypatch,
+                                                isolated_update_log):
+        def boom(url, timeout):
+            raise urllib.error.URLError('no network')
+
+        monkeypatch.setattr(updater, '_open', boom)
+        with pytest.raises(updater.UpdaterError):
+            updater.fetch_latest_release()
+        text = _read_log(isolated_update_log)
+        assert '[check]' in text
+        assert '[fetch-failed]' in text
+        assert 'Traceback' in text
+
+    def test_fetch_success_logs_version(self, monkeypatch, isolated_update_log):
+        payload = {'tag_name': 'v1.0.2', 'assets': []}
+        monkeypatch.setattr(
+            updater, '_open',
+            lambda url, timeout: _FakeHTTPResponse(
+                json.dumps(payload).encode('utf-8')))
+        info = updater.fetch_latest_release()
+        assert info['version'] == '1.0.2'
+        text = _read_log(isolated_update_log)
+        assert '[fetch]' in text
+        assert '1.0.2' in text
+
+    def test_download_logs_start_and_done(self, monkeypatch, tmp_dir,
+                                          isolated_update_log):
+        monkeypatch.setattr(
+            updater, '_open',
+            lambda url, timeout: _FakeHTTPResponse(b'MZ' * 8))
+        dest = tmp_dir / 'download' / 'setup.exe'
+        updater.download_asset('https://example.invalid/setup.exe', str(dest))
+        assert dest.read_bytes() == b'MZ' * 8
+        text = _read_log(isolated_update_log)
+        assert '开始下载' in text
+        assert '下载完成' in text
+
+    def _prepare(self, monkeypatch, tmp_dir, payload, digest):
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+
+        def fake_download(url, dest, **kwargs):
+            Path(dest).parent.mkdir(parents=True, exist_ok=True)
+            Path(dest).write_bytes(payload)
+            return dest
+
+        monkeypatch.setattr(updater, 'download_asset', fake_download)
+        return {
+            'assets': [{
+                'name': 'ClassManager-Setup-1.0.2.exe',
+                'url': 'https://example.invalid/setup.exe',
+                'size': len(payload),
+                'digest': digest,
+            }],
+        }
+
+    def test_hash_pass_is_logged(self, monkeypatch, tmp_dir,
+                                 isolated_update_log):
+        payload = b'MZ-payload'
+        digest = 'sha256:' + hashlib.sha256(payload).hexdigest()
+        release_info = self._prepare(monkeypatch, tmp_dir, payload, digest)
+        target, _asset, verdict = updater.prepare_installer(release_info)
+        assert verdict is True
+        text = _read_log(isolated_update_log)
+        assert '[hash]' in text
+        assert '通过' in text
+
+    def test_hash_mismatch_is_logged_and_file_removed(self, monkeypatch,
+                                                       tmp_dir,
+                                                       isolated_update_log):
+        payload = b'MZ-payload'
+        release_info = self._prepare(
+            monkeypatch, tmp_dir, payload, 'sha256:' + '0' * 64)
+        with pytest.raises(updater.UpdaterError):
+            updater.prepare_installer(release_info)
+        text = _read_log(isolated_update_log)
+        assert '[hash]' in text
+        assert '不匹配' in text
+        assert not (tmp_dir / 'upd' / 'ClassManager-Setup-1.0.2.exe').exists()
+
+    def test_install_script_logs_restart_target(self, monkeypatch, tmp_dir,
+                                                isolated_update_log):
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        updater.write_install_script('C:\\Temp\\setup.exe')
+        text = _read_log(isolated_update_log)
+        assert '[install]' in text
+        assert '重启目标' in text
+
+    def test_launch_failure_logs_traceback(self, monkeypatch, tmp_dir,
+                                           isolated_update_log):
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_dir / 'LA'))
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+
+        def boom(*args, **kwargs):
+            raise OSError('denied')
+
+        monkeypatch.setattr(updater.subprocess, 'Popen', boom)
+        with pytest.raises(updater.UpdaterError):
+            updater.launch_installer('C:\\Temp\\setup.exe')
+        text = _read_log(isolated_update_log)
+        assert '[install-failed]' in text
+        assert 'Traceback' in text

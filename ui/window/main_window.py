@@ -186,28 +186,57 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
     # ---------- 自动更新 ----------
     def _start_auto_update_check(self):
-        """开机自动检查更新：仅安装版、每天最多一次、失败静默。"""
+        """开机自动检查更新：打包版每天最多一次、失败静默。
+
+        门槛用 ``auto_check_allowed()`` 而不是 ``is_installed_build()``：
+        旧安装器的标记/注册表可能缺失，安装版会被误判成便携版；若拿安装版
+        判定当门槛，这些用户就永远收不到更新。是否自动安装仍由更新窗口
+        里的 ``can_auto_install`` 决定。
+        """
         try:
             from services import updater
-            if not updater.is_installed_build():
+            status = updater.log_installation_status()
+            if not updater.auto_check_allowed():
+                updater.log_update(
+                    'check', f'跳过自动检查：{updater.auto_check_skip_reason()}')
                 return
             cfg = load_user_settings()
             if not cfg.get('auto_check_update', True):
+                updater.log_update('check', '跳过自动检查：用户关闭了自动检查')
                 return
             if not updater.should_check(cfg.get('last_update_check', '')):
                 return
+            updater.log_update(
+                'check',
+                f'自动检查更新（installed={status.get("installed")} '
+                f'method={status.get("method")}，'
+                f'当前版本 {updater.current_version()}）')
 
             from ui.window.update_dialog import UpdateChecker
             checker = UpdateChecker(self)
             checker.found.connect(self._on_update_found)
-            checker.failed.connect(
-                lambda _msg: QTimer.singleShot(
-                    0, lambda: setattr(self, '_update_checker', None)))
+            checker.failed.connect(self._on_auto_update_failed)
             self._update_checker = checker
             checker.start()
         except Exception as e:                  # noqa: BLE001
             print(f'[update] 自动检查失败: {e!r}')
             self._update_checker = None
+            try:
+                import traceback
+                from services import updater as updater_mod
+                updater_mod.log_update(
+                    'error', f'自动检查异常: {e!r}\n{traceback.format_exc()}')
+            except Exception:                   # noqa: BLE001
+                pass
+
+    def _on_auto_update_failed(self, message):
+        """自动检查失败：写日志，然后清掉 checker 引用（不打扰用户）。"""
+        try:
+            from services import updater
+            updater.log_update('check-failed', str(message))
+        except Exception:                       # noqa: BLE001
+            pass
+        QTimer.singleShot(0, lambda: setattr(self, '_update_checker', None))
 
     def _on_update_found(self, release, current):
         from core.release import is_newer
@@ -224,7 +253,8 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if load_user_settings().get('skipped_version') == version:
             return                            # 这个版本用户已经点过「稍后」
 
-        dialog = UpdateDialog(release, current, self, can_auto_install=True)
+        dialog = UpdateDialog(release, current, self,
+                              can_auto_install=updater.is_installed_build())
         if dialog.exec() != dialog.Accepted:
             self._remember_update_check(skipped_version=version)
 
