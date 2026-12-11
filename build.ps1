@@ -75,4 +75,36 @@ if ((Test-Path (Join-Path $distDir "main.exe")) -and -not (Test-Path $exe)) {
     Rename-Item (Join-Path $distDir "main.exe") "ClassManager.exe"
 }
 
+# 独立更新程序：主程序退出后由它正常打开安装包（不静默）。
+# 用 --onefile 编成单文件，再拷进 build\main.dist，installer.iss 的
+# "build\main.dist\*" 就会把它一起打进安装包。
+Write-Host "[build] compiling updater (ClassManagerUpdater.exe)..."
+$updaterNuitkaArgs = @(
+    "-m", "nuitka", "updater_app.py",
+    "--onefile",
+    "--msvc=latest",
+    "--windows-console-mode=disable",
+    "--windows-icon-from-ico=resources\icon.ico",
+    "--company-name=Shixi High School",
+    "--product-name=ClassManager Updater",
+    "--file-description=ClassManager Updater",
+    "--file-version=$fileVersion",
+    "--product-version=$fileVersion",
+    "--output-dir=build\updater",
+    "--assume-yes-for-downloads",
+    "--nofollow-import-to=pytest",
+    "--remove-output"
+)
+& python @updaterNuitkaArgs
+if ($LASTEXITCODE -ne 0) { Write-Host "[build] updater FAILED"; exit 1 }
+
+$updaterSrc = Join-Path $PSScriptRoot "build\updater\updater_app.exe"
+if (-not (Test-Path $updaterSrc)) {
+    Write-Host "[build] updater exe not found: $updaterSrc"
+    exit 1
+}
+$updaterDest = Join-Path $distDir "ClassManagerUpdater.exe"
+Copy-Item -Path $updaterSrc -Destination $updaterDest -Force
+
 Write-Host "[build] done: $exe"
+Write-Host "[build] updater: $updaterDest"

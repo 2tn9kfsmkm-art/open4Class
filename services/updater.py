@@ -1,13 +1,16 @@
-"""在线更新：查 GitHub Release、下载安装包、校验哈希、拉起安装器。
+"""在线更新：查 GitHub Release、下载安装包、校验哈希、拉起独立更新程序。
 
 分工：
 - ``core/release.py``：纯函数（版本比较、挑资产、哈希比对）
 - 本模块：网络、文件、进程——所有失败都转成 ``UpdaterError``，上层只处理文案
+- ``updater_app.py``：独立的 ``ClassManagerUpdater.exe``，等主程序退出后正常打开安装包
 
 设计约束（与项目其它部分一致）：
 - 不引入新依赖，用标准库 urllib；TLS 默认校验（不关证书）
 - 自动检查对打包版一律放行；是否允许自动安装由安装版判定决定
-- 下载必须校验 SHA-256（发布方给了才有得校；没给时由上层提示用户确认）
+- 下载先走 GitHub 镜像（gh-proxy / ghfast / ghproxy），官方地址兜底；
+  每个候选都必须校验 SHA-256（发布方给了哈希时）
+- 安装不再静默：独立更新程序等主程序退出后**正常打开**安装包
 - 每个更新阶段写 ``%APPDATA%\\ClassManager\\data\\update.log``（写失败静默）
 """
 
@@ -52,6 +55,17 @@ USER_AGENT = (
 )
 CHECK_INTERVAL_HOURS = 24
 UPDATE_DIR_NAME = 'ClassManager-update'
+
+# GitHub 下载镜像：拼法是「镜像前缀 + 官方地址」，按顺序尝试，官方地址放最后兜底。
+# 三个镜像都失败才判定为下载失败；不要并发下载多个。
+GITHUB_ASSET_MIRRORS = (
+    'https://gh-proxy.com/',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+)
+
+# 独立更新程序（由 build.ps1 编译 updater_app.py 得到，随主程序一起分发）
+UPDATER_EXE_NAME = 'ClassManagerUpdater.exe'
 
 # 本次进程的更新日志 run id：日志里每一行都带，便于把一次启动的事件串起来
 RUN_ID = uuid.uuid4().hex[:8]
@@ -716,35 +730,98 @@ def sha256_file(path, chunk=256 * 1024):
     return digest.hexdigest()
 
 
+def asset_download_urls(official_url):
+    """安装包的候选下载地址：三个 GitHub 镜像优先，官方地址最后兜底。
+
+    Args:
+        official_url: GitHub Release 资产的官方下载地址
+            （``https://github.com/<owner>/<repo>/releases/download/...``）。
+    Returns:
+        去重后的 URL 列表；``official_url`` 为空时返回 ``[]``。
+    """
+    text = str(official_url or '').strip()
+    if not text:
+        return []
+    urls = []
+    for prefix in GITHUB_ASSET_MIRRORS:
+        candidate = prefix + text
+        if candidate not in urls:
+            urls.append(candidate)
+    if text not in urls:
+        urls.append(text)
+    return urls
+
+
 def prepare_installer(release, *, progress=None, cancelled=None, repo=REPO):
-    """挑安装包 → 下载 → 校验，返回 ``(路径, 资产信息, 校验结果)``。
+    """按镜像顺序下载安装包并逐个校验，返回 ``(路径, 资产信息, 校验结果)``。
+
+    逐个尝试 ``asset_download_urls()`` 返回的地址：某个地址网络失败或
+    校验不通过时记录**脱敏后**的地址并换下一个，全部失败才抛错；不会并发下载。
+    只有哈希校验通过（发布方提供了哈希时）的候选才会被采用。
 
     校验结果为 True（匹配）、None（发布方未提供哈希，调用方需让用户确认）。
-    不匹配时抛错并删除下载文件。
 
     Raises:
-        UpdaterError: 没有安装包资产、下载失败、哈希不匹配。
+        UpdaterError: 没有安装包资产、所有地址都下载失败、下载被取消、
+            哈希不匹配（所有候选都校验失败）。
     """
     asset = pick_setup_asset(release.get('assets'))
     if not asset or not asset.get('url'):
         log_update('installer', '这个版本没有可下载的安装包')
         raise UpdaterError('这个版本没有可下载的安装包')
     target = os.path.join(update_dir(), asset['name'])
-    log_update('installer', f'准备安装包：{asset.get("name")}（{asset.get("size") or 0} 字节）')
-    download_asset(asset['url'], target, progress=progress,
-                   cancelled=cancelled)
-    actual = sha256_file(target)
-    verdict = digest_matches(asset.get('digest'), actual)
-    label = {True: '通过', False: '不匹配', None: '发布方未提供哈希，跳过'}[verdict]
+    urls = asset_download_urls(asset['url'])
+    if not urls:
+        log_update('installer', '安装包下载地址为空')
+        raise UpdaterError('这个版本没有可下载的安装包')
     log_update(
-        'hash',
-        f'SHA-256 校验：{label}（期望 {asset.get("digest") or "无"}，'
-        f'实际 {actual or "无"}）')
-    if verdict is False:
-        _silent_remove(target)
-        log_update('hash', '哈希不匹配，已删除下载文件')
+        'installer',
+        f'准备安装包：{asset.get("name")}（{asset.get("size") or 0} 字节），'
+        f'候选下载地址 {len(urls)} 个')
+
+    failures = []                     # [(脱敏地址, 失败原因)]
+    for index, url in enumerate(urls, 1):
+        safe = safe_url(url)
+        log_update('installer',
+                   f'尝试下载地址 {index}/{len(urls)}：{safe}')
+        try:
+            download_asset(url, target, progress=progress,
+                           cancelled=cancelled)
+        except UpdaterError as e:
+            if cancelled and cancelled():
+                log_update('installer', f'下载被取消，停止尝试剩余地址：{safe}')
+                raise
+            log_update(
+                'installer',
+                f'下载地址不可用，换下一个：{safe}（{e}）')
+            failures.append((safe, '下载失败'))
+            continue
+        actual = sha256_file(target)
+        verdict = digest_matches(asset.get('digest'), actual)
+        label = {True: '通过', False: '不匹配', None: '发布方未提供哈希，跳过'}[verdict]
+        log_update(
+            'hash',
+            f'SHA-256 校验：{label}（来源 {safe}，'
+            f'期望 {asset.get("digest") or "无"}，实际 {actual or "无"}）')
+        if verdict is False:
+            _silent_remove(target)
+            log_update(
+                'hash',
+                f'哈希不匹配，已删除下载文件并换下一个地址：{safe}')
+            failures.append((safe, '哈希不匹配'))
+            continue
+        log_update('installer', f'使用下载地址：{safe}')
+        return target, asset, verdict
+
+    log_update(
+        'installer',
+        '全部下载地址都失败（{count} 个）：{detail}'.format(
+            count=len(failures),
+            detail='；'.join(f'{safe}（{reason}）'
+                            for safe, reason in failures)))
+    if failures and all(reason == '哈希不匹配' for _safe, reason in failures):
         raise UpdaterError('安装包校验失败（哈希不匹配），已删除，请到发布页手动下载')
-    return target, asset, verdict
+    raise UpdaterError('下载安装包失败（所有下载地址都不可用），请到发布页手动下载')
 
 
 def _silent_remove(path):
@@ -817,15 +894,42 @@ def _encode_script_text(text):
     return text.encode('ascii', errors='replace'), 'ascii'
 
 
+def updater_exe_path():
+    """独立更新程序 ``ClassManagerUpdater.exe`` 的路径；找不到返回 ``''``。
+
+    查找顺序：当前主程序 exe 同目录 → 已知安装目录
+    （``%LOCALAPPDATA%\\ClassManager``）。便携包/开发环境里通常没有，
+    此时 ``launch_updater()`` 会退回普通安装脚本。
+    """
+    candidates = []
+    try:
+        candidates.append(os.path.join(install_dir(), UPDATER_EXE_NAME))
+    except Exception:                       # noqa: BLE001
+        pass
+    for root in known_install_roots():
+        candidates.append(os.path.join(root, UPDATER_EXE_NAME))
+    for path in candidates:
+        try:
+            if os.path.isfile(path):
+                return os.path.abspath(path)
+        except OSError:
+            continue
+    return ''
+
+
 def write_install_script(installer_path, app_exe=None, delay_seconds=2):
-    """生成「等程序退出 → 静默装 → 重启」的批处理，并写 pending-update.json。
+    """生成「等程序退出 → 正常打开安装器 → 重启」的批处理，并写 pending-update.json。
+
+    这是没有独立 ``ClassManagerUpdater.exe`` 时的**兜底方案**：安装器以
+    普通（非静默）方式打开，用户按向导完成安装。绝不传 ``/SILENT``。
 
     用批处理而不是直接 ``Popen`` 串命令，是为了：路径里有空格/中文也不会出错；
     出问题时用户能打开这个 .bat 看到完整命令。
 
     批处理会：
     1. 先把 started 时间写进 install-result.txt；
-    2. 静默运行安装器，**立刻**把 ``%ERRORLEVEL%`` 存进变量再写文件；
+    2. ``start /wait`` 正常打开安装器，明确等它退出后**立刻**把
+       ``%ERRORLEVEL%`` 存进变量再写文件；
     3. 写 finished 时间；
     4. 重启目标 exe；目标不存在时回退启动当前 exe，避免更新失败后程序消失。
 
@@ -843,12 +947,12 @@ def write_install_script(installer_path, app_exe=None, delay_seconds=2):
     script_path = os.path.join(script_dir, 'install-update.bat')
     script = '\r\n'.join([
         '@echo off',
-        'rem Generated by ClassManager: wait for exit, silent install, restart',
+        'rem Generated by ClassManager: wait for exit, open installer, restart',
         'rem install-result.txt: started / exit / finished; restart with fallback',
         f'timeout /t {int(delay_seconds)} /nobreak >nul',
         f'set "CM_RESULT={result_path}"',
         f'>"%CM_RESULT%" echo started=%DATE% %TIME%',
-        f'{_bat_quote(installer_path)} /SILENT /CLOSEAPPLICATIONS /NORESTART',
+        f'start "" /wait {_bat_quote(installer_path)}',
         'set "CM_EXIT=%ERRORLEVEL%"',
         '>>"%CM_RESULT%" echo exit=%CM_EXIT%',
         '>>"%CM_RESULT%" echo finished=%DATE% %TIME%',
@@ -867,7 +971,13 @@ def write_install_script(installer_path, app_exe=None, delay_seconds=2):
 
 
 def launch_installer(installer_path, app_exe=None, delay_seconds=2):
-    """后台拉起安装脚本（调用方随后应尽退出程序）。"""
+    """后台拉起普通（非静默）安装脚本；仅在没有独立 updater 时兜底使用。
+
+    调用方随后应尽快退出程序。返回批处理脚本路径。
+
+    Raises:
+        UpdaterError: 批处理写不出来或无法启动。
+    """
     script = write_install_script(installer_path, app_exe, delay_seconds)
     flags = 0
     for name in ('DETACHED_PROCESS', 'CREATE_NEW_PROCESS_GROUP', 'CREATE_NO_WINDOW'):
@@ -877,8 +987,62 @@ def launch_installer(installer_path, app_exe=None, delay_seconds=2):
     except OSError as e:
         _log_exception('install-failed', f'无法启动安装程序：{e}')
         raise UpdaterError(f'无法启动安装程序：{e}') from e
-    log_update('install', f'已启动安装脚本：{script}')
+    log_update('install', f'已启动安装脚本（正常安装，非静默）：{script}')
     return script
+
+
+def _detached_flags():
+    """让子进程脱离当前控制台/进程组，主程序退出后仍能继续运行。"""
+    flags = 0
+    for name in ('DETACHED_PROCESS', 'CREATE_NEW_PROCESS_GROUP', 'CREATE_NO_WINDOW'):
+        flags |= getattr(subprocess, name, 0)
+    return flags
+
+
+def launch_updater(installer_path, expected_version=None):
+    """启动独立更新程序，由它等主程序退出后正常打开安装包。
+
+    更新动作本身**不再静默安装**：这里只负责拉起
+    ``ClassManagerUpdater.exe --installer <path> --pid <当前PID> --expected <版本>``。
+    找不到 updater exe 或启动失败时，退回普通（非静默）安装脚本，绝不回退到
+    ``/SILENT``。
+
+    Args:
+        installer_path: 已下载并校验过的安装包路径。
+        expected_version: 期望安装到的版本；省略时从安装包文件名解析。
+    Returns:
+        实际拉起的程序路径（updater exe 或兜底批处理脚本）。
+    Raises:
+        UpdaterError: updater 与兜底脚本都无法启动。
+    """
+    installer_path = os.path.abspath(installer_path)
+    expected = str(expected_version or '').strip() \
+        or expected_version_from_installer(installer_path)
+    updater_exe = updater_exe_path()
+    if not updater_exe:
+        log_update(
+            'updater',
+            f'没有找到 {UPDATER_EXE_NAME}，退回普通安装脚本（非静默）')
+        return launch_installer(installer_path)
+
+    args = [
+        updater_exe,
+        '--installer', installer_path,
+        '--pid', str(os.getpid()),
+        '--expected', expected,
+    ]
+    try:
+        subprocess.Popen(args, creationflags=_detached_flags(), close_fds=True)
+    except OSError as e:
+        _log_exception(
+            'updater-failed',
+            f'无法启动独立更新程序，退回普通安装脚本（非静默）：{e}')
+        return launch_installer(installer_path)
+    log_update(
+        'updater',
+        f'已启动独立更新程序：{updater_exe}（pid={os.getpid()}，'
+        f'expected={expected or "未知"}，installer={installer_path}）')
+    return updater_exe
 
 
 # ---------------------------------------------------------------- 安装结果校验

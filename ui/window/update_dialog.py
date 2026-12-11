@@ -1,11 +1,12 @@
 """「发现新版本」窗口，以及后台检查更新的小工具。
 
-流程（方案 C，需要用户确认才会装）：
+流程（方案 D，需要用户确认才会装）：
 1. 后台查 GitHub Release → 有新版就打开本窗口
-2. 用户点「下载并自动安装」→ 后台下载 → 校验 SHA-256
-3. 校验通过 → 拉起「等程序退出 → 静默安装 → 重新启动」的批处理，然后退出程序
+2. 用户点「下载并自动安装」→ 后台按镜像顺序下载 → 校验 SHA-256
+3. 校验通过 → 拉起独立更新程序（ClassManagerUpdater.exe），由它等主程序
+   退出后**正常打开安装包**（不再静默安装），随后程序退出
 
-便携模式只提示安装目标；下载、校验和安装仍需用户确认。
+便携模式只提示安装目标；下载、校验和更新仍需用户确认。
 """
 
 import threading
@@ -233,20 +234,23 @@ class UpdateDialog(QDialog):
     def _confirm_and_install(self, asset_name):
         ans = QMessageBox.question(
             self, '开始安装',
-            f'将关闭程序，静默安装 {asset_name}，装完后自动重新打开。\n'
+            f'将退出程序，然后打开安装包 {asset_name} 的安装向导，'
+            '请按提示完成安装。\n'
             '安装只覆盖程序目录，班级数据（%APPDATA%\\ClassManager）不受影响。',
             QMessageBox.Yes | QMessageBox.No)
         if ans != QMessageBox.Yes:
             self.status_l.setText('已取消安装，安装包保留在临时目录。')
             return
         try:
-            updater.launch_installer(self._installer_path)
+            updater.launch_updater(
+                self._installer_path,
+                expected_version=self.release.get('version'))
         except Exception as e:                      # noqa: BLE001
             hint = '可打开发布页手动下载。'
             self.status_l.setText(f'安装失败：{e}；{hint}')
             QMessageBox.warning(self, '安装失败', f'{e}\n{hint}')
             return
-        self.status_l.setText('正在退出，安装完成后会自动重新打开…')
+        self.status_l.setText('正在退出，更新程序会在程序退出后打开安装向导…')
         self.accept()
         QTimer.singleShot(150, self._quit_app)
 

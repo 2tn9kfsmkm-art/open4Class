@@ -95,3 +95,47 @@ def test_install_marker_is_not_prebaked_into_portable_build():
     # build.ps1 负责生成便携包内容；install-info.ini 只能由安装器写。
     build_ps1 = (ROOT / 'build.ps1').read_text(encoding='utf-8-sig')
     assert 'install-info.ini' not in build_ps1
+
+
+# ---------------------------------------------------------------- 独立更新程序
+# 方案 D：主程序退出后由独立的 ClassManagerUpdater.exe 正常打开安装包。
+# 它必须由 build.ps1 编译并放进 build\main.dist，installer.iss 才会带上它。
+
+def _build_ps1() -> str:
+    return (ROOT / 'build.ps1').read_text(encoding='utf-8-sig')
+
+
+def test_build_ps1_compiles_standalone_updater_exe():
+    text = _build_ps1()
+    assert 'updater_app.py' in text, 'build.ps1 必须编译独立更新程序 updater_app.py'
+    assert 'ClassManagerUpdater.exe' in text
+    assert '--onefile' in text, '更新程序应编成单文件，随主程序目录一起分发'
+    assert '--windows-console-mode=disable' in text, '更新程序不允许弹黑框'
+    assert '--windows-icon-from-ico' in text, '更新程序应有程序图标'
+
+
+def test_build_ps1_builds_updater_after_main_program():
+    text = _build_ps1()
+    main_pos = text.find('"main.py"')
+    updater_pos = text.find('updater_app.py')
+    assert main_pos != -1 and updater_pos != -1
+    assert main_pos < updater_pos, '必须先构建主程序，再构建 updater exe'
+
+
+def test_build_ps1_copies_updater_into_main_dist():
+    text = _build_ps1()
+    # 目标目录必须是主程序构建产物目录：installer.iss 只收集 build\main.dist\*
+    assert '$updaterDest = Join-Path $distDir "ClassManagerUpdater.exe"' in text
+    copy_lines = [line.strip() for line in text.splitlines()
+                  if line.strip().lower().startswith('copy-item')]
+    assert copy_lines, 'build.ps1 必须把 updater exe 复制进 build\\main.dist'
+    assert any('$updaterDest' in line for line in copy_lines), copy_lines
+    assert '--output-dir=build\\updater' in text, (
+        'updater 应输出到独立子目录，避免覆盖主程序 build 目录')
+
+
+def test_updater_app_has_no_qt_dependency():
+    source = (ROOT / 'updater_app.py').read_text(encoding='utf-8')
+    assert 'PySide6' not in source
+    assert 'PyQt' not in source
+    assert 'import ctypes' in source, '更新程序用 ctypes 弹 Windows MessageBox'

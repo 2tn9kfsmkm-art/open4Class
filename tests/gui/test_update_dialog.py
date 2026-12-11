@@ -1,4 +1,4 @@
-"""更新窗口的双入口与失败提示。
+"""更新窗口的双入口、失败提示与「不静默安装」的确认流程。
 
 所有外部动作都替换为记录器：测试不联网、不创建或启动真实安装器，
 也不读取真实用户目录。
@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QDialog
 
 from ui.window import update_dialog
 
@@ -156,18 +157,66 @@ def test_install_launch_failure_keeps_manual_download_hint(
         def warning(*args):
             warnings.append(args)
 
-    def fail_before_launch(_path):
-        raise OSError('无法启动安装程序')
+    def fail_before_launch(_path, expected_version=None):
+        raise OSError('无法启动更新程序')
 
     monkeypatch.setattr(update_dialog, 'QMessageBox', MessageBoxStub)
-    monkeypatch.setattr(update_dialog.updater, 'launch_installer', fail_before_launch)
+    monkeypatch.setattr(update_dialog.updater, 'launch_updater',
+                        fail_before_launch)
     dialog = make_dialog(can_auto_install=True)
     dialog._installer_path = 'not-a-real-installer.exe'
 
     dialog._confirm_and_install('ClassManager-Setup-9.9.9.exe')
 
-    assert '安装失败：无法启动安装程序' in dialog.status_l.text()
+    assert '安装失败：无法启动更新程序' in dialog.status_l.text()
     assert '可打开发布页手动下载' in dialog.status_l.text()
     assert len(warnings) == 1
     assert warnings[0][1] == '安装失败'
     assert '可打开发布页手动下载' in warnings[0][2]
+
+
+def test_confirm_and_install_launches_updater_not_silent_install(
+        make_dialog, monkeypatch):
+    """方案 D：确认后调 launch_updater（带期望版本），不再静默安装。"""
+    questions = []
+    launched = []
+    timer = SimpleNamespace(calls=[])
+
+    class MessageBoxStub:
+        Yes = 1
+        No = 0
+
+        @classmethod
+        def question(cls, *args):
+            questions.append(args)
+            return cls.Yes
+
+        @staticmethod
+        def warning(*args):
+            raise AssertionError(f'不应出现失败提示：{args!r}')
+
+    class TimerStub:
+        def singleShot(self, *args):
+            timer.calls.append(args)
+
+    def fake_launch(path, expected_version=None):
+        launched.append((path, expected_version))
+        return 'ClassManagerUpdater.exe'
+
+    monkeypatch.setattr(update_dialog, 'QMessageBox', MessageBoxStub)
+    monkeypatch.setattr(update_dialog, 'QTimer', TimerStub())
+    monkeypatch.setattr(update_dialog.updater, 'launch_updater', fake_launch)
+    dialog = make_dialog(can_auto_install=True)
+    dialog._installer_path = r'C:\Temp\ClassManager-Setup-9.9.9.exe'
+
+    dialog._confirm_and_install('ClassManager-Setup-9.9.9.exe')
+
+    assert launched == [
+        (r'C:\Temp\ClassManager-Setup-9.9.9.exe', '9.9.9')]
+    assert dialog.result() == QDialog.Accepted
+    assert '正在退出' in dialog.status_l.text()
+    assert timer.calls and timer.calls[0][0] == 150
+
+    confirm_text = questions[0][2]
+    assert '安装向导' in confirm_text
+    assert '静默' not in confirm_text

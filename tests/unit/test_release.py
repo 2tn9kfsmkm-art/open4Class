@@ -1,8 +1,9 @@
 """更新功能里可以脱离网络测试的部分。
 
 覆盖：版本解析/比较、Release JSON 压平、安装包挑选、哈希校验、
-检查节流、版本号读取、安装脚本生成、安装版判定。
-网络与真实下载不在单测里跑（会打 GitHub）。
+检查节流、版本号读取、安装脚本生成、安装版判定、
+GitHub 镜像回退、独立更新程序（updater_app）的等待/强杀/打开安装包逻辑。
+网络与真实下载不在单测里跑（会打 GitHub），也不真的杀进程或运行安装器。
 """
 
 import hashlib
@@ -13,9 +14,11 @@ import re
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import updater_app
 from core import release
 from services import updater
 
@@ -37,6 +40,12 @@ def isolated_update_log(monkeypatch, tmp_dir):
 def no_real_registry(monkeypatch):
     """默认当作没有安装注册表；需要注册表兜底的用例自己再 monkeypatch。"""
     monkeypatch.setattr(updater, 'registry_install_path', lambda: '')
+
+
+@pytest.fixture(autouse=True)
+def no_real_messagebox(monkeypatch):
+    """独立更新程序的测试绝不弹真的 Windows MessageBox。"""
+    monkeypatch.setattr(updater_app, 'show_error', lambda *args, **kwargs: False)
 
 
 def _make_exe(path):
@@ -619,15 +628,18 @@ class TestInstalledExe:
 
 # ---------------------------------------------------------------- 安装脚本
 class TestInstallScript:
-    def test_script_contains_silent_install_and_restart(self, monkeypatch, tmp_dir):
+    def test_script_opens_installer_normally_and_restarts(self, monkeypatch, tmp_dir):
         monkeypatch.setattr(updater, 'update_dir', lambda: str(tmp_dir / 'upd'))
         script = updater.write_install_script(
             r'C:\Temp\ClassManager-Setup-1.0.2.exe',
             r'C:\Users\x\AppData\Local\ClassManager\ClassManager.exe',
             delay_seconds=3)
         text = open(script, 'rb').read().decode('ascii')
-        assert '/SILENT' in text
-        assert '/CLOSEAPPLICATIONS' in text
+        # 方案 D：兜底安装脚本也必须正常打开安装器，绝不静默安装
+        assert '/SILENT' not in text
+        assert '/CLOSEAPPLICATIONS' not in text
+        assert '/NORESTART' not in text
+        assert 'start "" /wait' in text
         assert 'timeout /t 3' in text
         assert 'ClassManager-Setup-1.0.2.exe' in text
         assert text.rstrip().endswith('"')
@@ -1008,10 +1020,12 @@ class TestInstallArtifacts:
         script = self._script(monkeypatch, tmp_dir,
                               'ClassManager-Setup-1.2.4.exe')
         text = _decode_script(Path(script).read_bytes())
-        install_pos = text.index('ClassManager-Setup-1.2.4.exe" /SILENT')
+        install_pos = text.index('start "" /wait "')
         capture_pos = text.index('set "CM_EXIT=%ERRORLEVEL%"')
         write_pos = text.index('echo exit=%CM_EXIT%')
         assert install_pos < capture_pos < write_pos
+        assert '/SILENT' not in text
+        assert 'ClassManager-Setup-1.2.4.exe' in text
         assert 'started=' in text and 'finished=' in text
         assert 'if exist' in text and 'if not exist' in text
         assert os.path.abspath(updater.sys.executable) in text
@@ -1135,3 +1149,546 @@ class TestConsumeInstallResult:
         assert '[update-failed]' in text
         assert '结果文件缺失' in text
         assert not Path(pending_path).exists()
+
+# ---------------------------------------------------------------- GitHub 镜像下载
+OFFICIAL_ASSET_URL = (
+    'https://github.com/2tn9kfsmkm-art/open4Class/releases/download/'
+    'v1.2.4/ClassManager-Setup-1.2.4.exe'
+)
+
+
+def _mirror_urls():
+    return [prefix + OFFICIAL_ASSET_URL
+            for prefix in updater.GITHUB_ASSET_MIRRORS]
+
+
+class TestAssetMirrors:
+    def test_three_mirror_prefixes(self):
+        assert updater.GITHUB_ASSET_MIRRORS == (
+            'https://gh-proxy.com/',
+            'https://ghfast.top/',
+            'https://ghproxy.net/',
+        )
+
+    def test_mirrors_first_then_official_last(self):
+        urls = updater.asset_download_urls(OFFICIAL_ASSET_URL)
+        assert urls == _mirror_urls() + [OFFICIAL_ASSET_URL]
+
+    def test_mirror_url_is_prefix_plus_official(self):
+        for prefix, url in zip(updater.GITHUB_ASSET_MIRRORS, _mirror_urls()):
+            assert url == prefix + OFFICIAL_ASSET_URL
+
+    def test_empty_url_has_no_candidates(self):
+        assert updater.asset_download_urls('') == []
+        assert updater.asset_download_urls(None) == []
+
+
+class _InstallerRelease:
+    """构造 prepare_installer 用的 release 字典（不联网）。"""
+
+    @staticmethod
+    def make(url=OFFICIAL_ASSET_URL, digest='',
+             name='ClassManager-Setup-1.2.4.exe'):
+        return {'assets': [{
+            'name': name, 'url': url, 'size': 64, 'digest': digest}]}
+
+    @staticmethod
+    def sha256(payload):
+        return 'sha256:' + hashlib.sha256(payload).hexdigest()
+
+
+class TestPrepareInstallerMirrorFallback:
+    def _use_tmp_update_dir(self, monkeypatch, tmp_dir):
+        monkeypatch.setattr(updater, 'update_dir', lambda: str(tmp_dir / 'upd'))
+
+    def _patch_download(self, monkeypatch, handler):
+        calls = []
+
+        def fake_download(url, dest, **kwargs):
+            calls.append(url)
+            return handler(url, dest, **kwargs)
+
+        monkeypatch.setattr(updater, 'download_asset', fake_download)
+        return calls
+
+    @staticmethod
+    def _write_payload(dest, payload):
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(payload)
+        return dest
+
+    def test_first_mirror_failure_switches_to_second(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        payload = b'MZ-mirror-2'
+        second_url = _mirror_urls()[1]
+
+        def handler(url, dest, **kwargs):
+            if url != second_url:
+                raise updater.UpdaterError('下载失败：no network')
+            return self._write_payload(dest, payload)
+
+        calls = self._patch_download(monkeypatch, handler)
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        release_info = _InstallerRelease.make(
+            digest=_InstallerRelease.sha256(payload))
+        target, _asset, verdict = updater.prepare_installer(release_info)
+        assert verdict is True
+        assert calls == [_mirror_urls()[0], second_url]
+        assert Path(target).read_bytes() == payload
+        text = _read_log(isolated_update_log)
+        assert '尝试下载地址 2/4' in text
+        assert 'ghfast.top' in text
+        assert '使用下载地址' in text
+
+    def test_all_mirrors_fail_then_official_succeeds(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        payload = b'MZ-official'
+        calls = self._patch_download(
+            monkeypatch,
+            lambda url, dest, **kwargs: (
+                self._write_payload(dest, payload)
+                if url == OFFICIAL_ASSET_URL
+                else (_ for _ in ()).throw(updater.UpdaterError('下载失败：no network'))))
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        release_info = _InstallerRelease.make(
+            digest=_InstallerRelease.sha256(payload))
+        target, _asset, verdict = updater.prepare_installer(release_info)
+        assert verdict is True
+        assert calls == _mirror_urls() + [OFFICIAL_ASSET_URL]
+        text = _read_log(isolated_update_log)
+        assert '尝试下载地址 4/4' in text
+        assert 'github.com' in text
+        assert '使用下载地址' in text
+
+    def test_all_candidates_fail_raises(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        def handler(url, dest, **kwargs):
+            raise updater.UpdaterError('下载失败：no network')
+
+        calls = self._patch_download(monkeypatch, handler)
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        with pytest.raises(updater.UpdaterError):
+            updater.prepare_installer(_InstallerRelease.make())
+        assert len(calls) == len(updater.GITHUB_ASSET_MIRRORS) + 1
+        text = _read_log(isolated_update_log)
+        assert '全部下载地址都失败' in text
+        assert 'gh-proxy.com' in text and 'ghfast.top' in text
+        assert 'ghproxy.net' in text
+
+    def test_hash_mismatch_tries_next_candidate(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        good = b'MZ-good'
+        bad = b'MZ-tampered'
+        good_url = _mirror_urls()[1]
+        calls = self._patch_download(
+            monkeypatch,
+            lambda url, dest, **kwargs: self._write_payload(
+                dest, good if url == good_url else bad))
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        release_info = _InstallerRelease.make(
+            digest=_InstallerRelease.sha256(good))
+        target, _asset, verdict = updater.prepare_installer(release_info)
+        assert verdict is True
+        assert calls == [_mirror_urls()[0], good_url]
+        assert Path(target).read_bytes() == good
+        text = _read_log(isolated_update_log)
+        assert '不匹配' in text
+        assert '哈希不匹配' in text
+        assert '使用下载地址' in text
+
+    def test_missing_digest_uses_first_successful_candidate(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        payload = b'MZ-no-digest'
+        calls = self._patch_download(
+            monkeypatch,
+            lambda url, dest, **kwargs: self._write_payload(dest, payload))
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        target, _asset, verdict = updater.prepare_installer(
+            _InstallerRelease.make(digest=''))
+        assert verdict is None
+        assert calls == [_mirror_urls()[0]]
+        assert Path(target).read_bytes() == payload
+        text = _read_log(isolated_update_log)
+        assert '发布方未提供哈希' in text
+
+    def test_cancel_stops_trying_remaining_candidates(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        state = {'cancelled': False}
+        calls = []
+
+        def handler(url, dest, **kwargs):
+            state['cancelled'] = True
+            raise updater.UpdaterError('已取消下载')
+
+        def fake_download(url, dest, **kwargs):
+            calls.append(url)
+            return handler(url, dest, **kwargs)
+
+        monkeypatch.setattr(updater, 'download_asset', fake_download)
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        with pytest.raises(updater.UpdaterError):
+            updater.prepare_installer(
+                _InstallerRelease.make(),
+                cancelled=lambda: state['cancelled'])
+        assert calls == [_mirror_urls()[0]]
+        text = _read_log(isolated_update_log)
+        assert '下载被取消' in text
+
+    def test_token_in_url_is_redacted_from_log(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        signed_url = OFFICIAL_ASSET_URL + '?token=SECRET&sig=abc#frag'
+
+        def handler(url, dest, **kwargs):
+            raise updater.UpdaterError('下载失败：no network')
+
+        self._patch_download(monkeypatch, handler)
+        self._use_tmp_update_dir(monkeypatch, tmp_dir)
+        with pytest.raises(updater.UpdaterError):
+            updater.prepare_installer(_InstallerRelease.make(url=signed_url))
+        text = _read_log(isolated_update_log)
+        assert 'SECRET' not in text
+        assert 'sig=abc' not in text
+        assert 'gh-proxy.com' in text
+
+
+# ---------------------------------------------------------------- 独立更新程序
+class TestUpdaterExePath:
+    def test_prefers_exe_directory(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'app', 'ClassManager.exe')
+        same_dir = exe.parent / updater.UPDATER_EXE_NAME
+        same_dir.write_bytes(b'MZ')
+        install_dir = tmp_dir / 'LA' / 'ClassManager'
+        install_dir.mkdir(parents=True)
+        (install_dir / updater.UPDATER_EXE_NAME).write_bytes(b'MZ')
+        found = updater.updater_exe_path()
+        assert os.path.normcase(found) == os.path.normcase(str(same_dir))
+
+    def test_falls_back_to_known_install_dir(self, monkeypatch, tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        install_dir = tmp_dir / 'LA' / 'ClassManager'
+        install_dir.mkdir(parents=True)
+        updater_exe = install_dir / updater.UPDATER_EXE_NAME
+        updater_exe.write_bytes(b'MZ')
+        found = updater.updater_exe_path()
+        assert os.path.normcase(found) == os.path.normcase(str(updater_exe))
+
+    def test_missing_returns_empty(self, monkeypatch, tmp_dir):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        assert updater.updater_exe_path() == ''
+
+
+class TestLaunchUpdater:
+    def _updater_next_to_exe(self, monkeypatch, tmp_dir):
+        exe = _use_exe(monkeypatch, tmp_dir, 'app', 'ClassManager.exe')
+        updater_exe = exe.parent / updater.UPDATER_EXE_NAME
+        updater_exe.write_bytes(b'MZ')
+        return updater_exe
+
+    def _patch_popen(self, monkeypatch):
+        calls = []
+
+        def fake_popen(args, **kwargs):
+            calls.append((args, kwargs))
+            return object()
+
+        monkeypatch.setattr(updater.subprocess, 'Popen', fake_popen)
+        return calls
+
+    def test_passes_installer_pid_and_expected(self, monkeypatch, tmp_dir,
+                                              isolated_update_log):
+        updater_exe = self._updater_next_to_exe(monkeypatch, tmp_dir)
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        calls = self._patch_popen(monkeypatch)
+        installer = r'C:\Temp\ClassManager-Setup-1.2.4.exe'
+        result = updater.launch_updater(installer, expected_version='1.2.4')
+        assert os.path.normcase(result) == os.path.normcase(str(updater_exe))
+        assert len(calls) == 1
+        args = calls[0][0]
+        assert os.path.normcase(args[0]) == os.path.normcase(str(updater_exe))
+        assert args[args.index('--installer') + 1] == os.path.abspath(installer)
+        assert args[args.index('--pid') + 1] == str(os.getpid())
+        assert args[args.index('--expected') + 1] == '1.2.4'
+        text = _read_log(isolated_update_log)
+        assert '[updater]' in text
+        assert f'pid={os.getpid()}' in text
+        assert '已启动独立更新程序' in text
+
+    def test_expected_derived_from_installer_filename(self, monkeypatch, tmp_dir):
+        self._updater_next_to_exe(monkeypatch, tmp_dir)
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        calls = self._patch_popen(monkeypatch)
+        updater.launch_updater(r'C:\Temp\ClassManager-Setup-1.2.4.exe')
+        args = calls[0][0]
+        assert args[args.index('--expected') + 1] == '1.2.4'
+
+    def test_missing_updater_falls_back_to_non_silent_script(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        _use_exe(monkeypatch, tmp_dir, 'portable', 'ClassManager.exe')
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        calls = self._patch_popen(monkeypatch)
+        assert updater.updater_exe_path() == ''
+        script = updater.launch_updater(r'C:\Temp\ClassManager-Setup-1.2.4.exe')
+        assert script.endswith('install-update.bat')
+        assert calls, '兜底路径也应该拉起安装脚本'
+        assert calls[0][0] == [script]
+        text = _decode_script(Path(script).read_bytes())
+        assert '/SILENT' not in text
+        assert 'start "" /wait' in text
+        log_text = _read_log(isolated_update_log)
+        assert '退回普通安装脚本' in log_text
+
+    def test_updater_popen_failure_falls_back_to_script(
+            self, monkeypatch, tmp_dir, isolated_update_log):
+        self._updater_next_to_exe(monkeypatch, tmp_dir)
+        monkeypatch.setattr(updater, 'update_dir',
+                            lambda: str(tmp_dir / 'upd'))
+        calls = []
+
+        def fake_popen(args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise OSError('denied')
+            return object()
+
+        monkeypatch.setattr(updater.subprocess, 'Popen', fake_popen)
+        script = updater.launch_updater(r'C:\Temp\ClassManager-Setup-1.2.4.exe')
+        assert script.endswith('install-update.bat')
+        assert len(calls) == 2
+        assert calls[0][0] != script
+        assert calls[1] == [script]
+        text = _read_log(isolated_update_log)
+        assert '[updater-failed]' in text
+        assert '退回普通安装脚本' in text
+
+
+class TestUpdaterAppArgs:
+    def test_parses_space_separated_arguments(self):
+        args = updater_app.parse_args([
+            '--installer', r'C:\Temp\ClassManager-Setup-1.2.4.exe',
+            '--pid', '4321', '--expected', '1.2.4'])
+        assert args == {
+            'installer': r'C:\Temp\ClassManager-Setup-1.2.4.exe',
+            'pid': 4321,
+            'expected': '1.2.4',
+        }
+
+    def test_parses_equals_form(self):
+        args = updater_app.parse_args([
+            r'--installer=C:\Temp\a.exe', '--pid=7', '--expected='])
+        assert args['installer'] == r'C:\Temp\a.exe'
+        assert args['pid'] == 7
+        assert args['expected'] == ''
+
+    def test_unknown_arguments_are_ignored(self):
+        assert updater_app.parse_args(['--verbose', '--pid', '5'])['pid'] == 5
+
+    def test_non_numeric_pid_raises(self):
+        with pytest.raises(ValueError):
+            updater_app.parse_args(['--pid', 'abc'])
+
+    def test_negative_pid_raises(self):
+        with pytest.raises(ValueError):
+            updater_app.parse_args(['--pid', '-3'])
+
+    def test_missing_value_raises(self):
+        with pytest.raises(ValueError):
+            updater_app.parse_args(['--installer'])
+
+
+class TestUpdaterAppProcess:
+    def test_current_process_is_alive(self):
+        assert updater_app.process_alive(os.getpid()) is True
+
+    def test_invalid_pids_are_not_alive(self):
+        assert updater_app.process_alive(0) is False
+        assert updater_app.process_alive(-1) is False
+        assert updater_app.process_alive('not-a-pid') is False
+
+    def test_wait_returns_when_process_already_gone(self, monkeypatch):
+        monkeypatch.setattr(updater_app, 'process_alive', lambda pid: False)
+        assert updater_app.wait_for_process_exit(4321, 5.0) is True
+
+    def test_wait_returns_when_process_exits_midway(self, monkeypatch):
+        state = {'calls': 0}
+
+        def alive(_pid):
+            state['calls'] += 1
+            return state['calls'] < 3
+
+        monkeypatch.setattr(updater_app, 'process_alive', alive)
+        counter = {'now': 0.0}
+        assert updater_app.wait_for_process_exit(
+            4321, 10.0,
+            clock=lambda: counter['now'],
+            sleep=lambda seconds: counter.__setitem__(
+                'now', counter['now'] + seconds)) is True
+        assert state['calls'] == 3
+
+    def test_wait_times_out_without_killing(self, monkeypatch):
+        monkeypatch.setattr(updater_app, 'process_alive', lambda pid: True)
+        counter = {'now': 0.0}
+        assert updater_app.wait_for_process_exit(
+            4321, 1.0, interval=0.2,
+            clock=lambda: counter['now'],
+            sleep=lambda seconds: counter.__setitem__(
+                'now', counter['now'] + seconds)) is False
+
+    def test_zero_pid_means_no_wait(self):
+        assert updater_app.wait_for_process_exit(0, 0.0) is True
+
+    def test_terminate_uses_taskkill_tree_force(self, monkeypatch):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            return SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(updater_app.subprocess, 'run', fake_run)
+        assert updater_app.terminate_process(4321) is True
+        assert calls[0][0] == ['taskkill', '/PID', '4321', '/T', '/F']
+
+    def test_terminate_failure_is_reported(self, monkeypatch):
+        monkeypatch.setattr(
+            updater_app.subprocess, 'run',
+            lambda *args, **kwargs: SimpleNamespace(returncode=1))
+        assert updater_app.terminate_process(4321) is False
+
+    def test_terminate_without_taskkill_is_silent(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise OSError('taskkill missing')
+
+        monkeypatch.setattr(updater_app.subprocess, 'run', boom)
+        assert updater_app.terminate_process(4321) is False
+
+
+class TestUpdaterAppOpenInstaller:
+    def test_launches_installer_without_silent_arguments(self, monkeypatch,
+                                                         tmp_dir):
+        installer = tmp_dir / 'ClassManager-Setup-1.2.4.exe'
+        installer.write_bytes(b'MZ')
+        calls = []
+        monkeypatch.setattr(
+            updater_app.subprocess, 'Popen',
+            lambda args, **kwargs: calls.append((args, kwargs)) or object())
+        opened = updater_app.open_installer(str(installer))
+        assert os.path.normcase(opened) == os.path.normcase(str(installer))
+        assert len(calls) == 1
+        args = calls[0][0]
+        assert args == [str(installer)]
+        assert all('/SILENT' not in str(part).upper() for part in args)
+        assert all('CLOSEAPPLICATIONS' not in str(part).upper() for part in args)
+
+    def test_missing_installer_raises(self, tmp_dir):
+        with pytest.raises(updater_app.UpdaterAppError):
+            updater_app.open_installer(str(tmp_dir / 'missing.exe'))
+
+    def test_empty_installer_raises(self):
+        with pytest.raises(updater_app.UpdaterAppError):
+            updater_app.open_installer('')
+
+
+class TestUpdaterAppRun:
+    def _installer(self, tmp_dir, name='ClassManager-Setup-1.2.4.exe'):
+        path = tmp_dir / name
+        path.write_bytes(b'MZ')
+        return path
+
+    def test_waits_then_opens_installer_normally(self, monkeypatch, tmp_dir,
+                                                 isolated_update_log):
+        installer = self._installer(tmp_dir)
+        order = []
+        monkeypatch.setattr(
+            updater_app, 'wait_for_process_exit',
+            lambda pid, timeout=None: order.append(('wait', pid)) or True)
+        monkeypatch.setattr(
+            updater_app, 'terminate_process',
+            lambda pid: order.append(('kill', pid)) or True)
+        monkeypatch.setattr(
+            updater_app, 'open_installer',
+            lambda path: order.append(('open', path)) or path)
+        code = updater_app.run([
+            '--installer', str(installer), '--pid', '4321',
+            '--expected', '1.2.4'])
+        assert code == 0
+        assert order == [('wait', 4321), ('open', str(installer))]
+        text = _read_log(isolated_update_log)
+        assert '[updater]' in text
+        assert 'pid=4321' in text
+        assert 'expected=1.2.4' in text
+        assert '已正常打开安装包' in text
+
+    def test_timeout_forces_kill_then_opens(self, monkeypatch, tmp_dir,
+                                            isolated_update_log):
+        installer = self._installer(tmp_dir)
+        waits = [False, True]
+        order = []
+        monkeypatch.setattr(
+            updater_app, 'wait_for_process_exit',
+            lambda pid, timeout=None: waits.pop(0))
+        monkeypatch.setattr(
+            updater_app, 'terminate_process',
+            lambda pid: order.append(('kill', pid)) or True)
+        monkeypatch.setattr(
+            updater_app, 'open_installer',
+            lambda path: order.append(('open', path)) or path)
+        code = updater_app.run(['--installer', str(installer), '--pid', '4321'])
+        assert code == 0
+        assert order == [('kill', 4321), ('open', str(installer))]
+        assert '强制结束' in _read_log(isolated_update_log)
+
+    def test_still_running_after_force_kill_aborts(self, monkeypatch, tmp_dir,
+                                                   isolated_update_log):
+        installer = self._installer(tmp_dir)
+        monkeypatch.setattr(
+            updater_app, 'wait_for_process_exit',
+            lambda pid, timeout=None: False)
+        monkeypatch.setattr(updater_app, 'terminate_process', lambda pid: True)
+        opened = []
+        monkeypatch.setattr(
+            updater_app, 'open_installer',
+            lambda path: opened.append(path) or path)
+        code = updater_app.run(['--installer', str(installer), '--pid', '4321'])
+        assert code == 4
+        assert opened == []
+        text = _read_log(isolated_update_log)
+        assert '仍在运行' in text
+        assert '已正常打开安装包' not in text
+
+    def test_missing_installer_returns_error_code(self, tmp_dir,
+                                                  isolated_update_log):
+        code = updater_app.run([
+            '--installer', str(tmp_dir / 'not-downloaded.exe'), '--pid', '1'])
+        assert code == 3
+        assert '安装包不存在' in _read_log(isolated_update_log)
+
+    def test_bad_arguments_return_error_code(self, isolated_update_log):
+        code = updater_app.run(['--pid', 'oops'])
+        assert code == 2
+        assert '参数错误' in _read_log(isolated_update_log)
+
+    def test_without_pid_opens_installer_immediately(self, monkeypatch, tmp_dir):
+        installer = self._installer(tmp_dir)
+        opened = []
+        monkeypatch.setattr(
+            updater_app, 'open_installer',
+            lambda path: opened.append(path) or path)
+        assert updater_app.run(['--installer', str(installer)]) == 0
+        assert opened == [str(installer)]
+
+    def test_main_swallows_unexpected_exception(self, monkeypatch,
+                                                isolated_update_log):
+        def boom(_argv):
+            raise RuntimeError('boom')
+
+        monkeypatch.setattr(updater_app, 'run', boom)
+        assert updater_app.main([]) == 1
+        text = _read_log(isolated_update_log)
+        assert '异常退出' in text
+        assert 'RuntimeError' in text
+
+    def test_main_returns_run_code(self, monkeypatch):
+        monkeypatch.setattr(updater_app, 'run', lambda argv: 0)
+        assert updater_app.main([]) == 0
