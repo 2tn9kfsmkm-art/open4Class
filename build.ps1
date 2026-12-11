@@ -81,7 +81,11 @@ if ((Test-Path (Join-Path $distDir "main.exe")) -and -not (Test-Path $exe)) {
 Write-Host "[build] compiling updater (ClassManagerUpdater.exe)..."
 $updaterNuitkaArgs = @(
     "-m", "nuitka", "updater_app.py",
+    # Nuitka 4.3.5 的 onefile 默认用 zstd 压缩，在本机报 "Allocation error"
+    # （系统内存只用了约一半，不是内存耗尽）；--onefile-no-compression 实测
+    # 可稳定产出约 22.9MB 的单文件 exe。体积大一点换打包成功率。
     "--onefile",
+    "--onefile-no-compression",
     "--msvc=latest",
     "--windows-console-mode=disable",
     "--windows-icon-from-ico=resources\icon.ico",

@@ -139,3 +139,70 @@ def test_updater_app_has_no_qt_dependency():
     assert 'PySide6' not in source
     assert 'PyQt' not in source
     assert 'import ctypes' in source, '更新程序用 ctypes 弹 Windows MessageBox'
+
+
+def _ps_array_block(text: str, name: str) -> str:
+    """取出 build.ps1 里 ``$name = @( ... )`` 的参数块。"""
+    match = re.search(rf'\${re.escape(name)}\s*=\s*@\((.*?)\)', text, re.S)
+    assert match, f'build.ps1 里找不到变量 {name} 的参数数组'
+    return match.group(1)
+
+
+def _ps_array_args(text: str, name: str) -> list[str]:
+    """把参数块解析成参数列表（按逗号/换行拆分，忽略注释行）。"""
+    lines = []
+    for raw_line in _ps_array_block(text, name).splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        lines.append(line)
+    args = []
+    for token in ' '.join(lines).split(','):
+        token = token.strip()
+        if not token:
+            continue
+        if token.startswith('"') and token.endswith('"'):
+            token = token[1:-1]
+        args.append(token)
+    return args
+
+
+def test_updater_onefile_disables_zstd_compression():
+    """Nuitka 4.3.5 onefile 的 zstd 压缩会报 Allocation error，改用无压缩。"""
+    args = _ps_array_args(_build_ps1(), 'updaterNuitkaArgs')
+    assert '--onefile' in args, 'updater 仍应是单文件 exe'
+    assert '--onefile-no-compression' in args, (
+        'Nuitka 4.3.5 的 onefile zstd 压缩在本机报 Allocation error，'
+        'updater 必须加 --onefile-no-compression')
+    assert args.index('--onefile') < args.index('--onefile-no-compression')
+
+
+def test_updater_compression_workaround_is_documented():
+    block = _ps_array_block(_build_ps1(), 'updaterNuitkaArgs')
+    assert 'zstd' in block, '应在参数旁注释说明 zstd 压缩的问题'
+    assert 'Allocation error' in block, '注释里应写明实际报错，方便后人判断能否移除'
+
+
+def test_updater_other_build_flags_unchanged():
+    args = _ps_array_args(_build_ps1(), 'updaterNuitkaArgs')
+    for expected in ('updater_app.py', '--msvc=latest',
+                     '--windows-console-mode=disable',
+                     '--windows-icon-from-ico=resources\\icon.ico',
+                     '--company-name=Shixi High School',
+                     '--product-name=ClassManager Updater',
+                     '--file-description=ClassManager Updater',
+                     '--output-dir=build\\updater',
+                     '--assume-yes-for-downloads',
+                     '--remove-output'):
+        assert expected in args, expected
+
+
+def test_main_build_stays_standalone_without_onefile_flags():
+    """主程序构建保持不变：仍是 standalone，不引入 onefile/压缩开关。"""
+    args = _ps_array_args(_build_ps1(), 'nuitkaArgs')
+    assert 'main.py' in args
+    assert '--standalone' in args
+    assert '--enable-plugin=pyside6' in args
+    assert '--output-dir=build' in args
+    assert '--onefile' not in args
+    assert '--onefile-no-compression' not in args
