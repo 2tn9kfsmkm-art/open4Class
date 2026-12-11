@@ -55,6 +55,7 @@ MIGRATIONS: list[tuple[int, str, str]] = [
     (2, 'lesson_times', 'm0002_lesson_times.sql'),
     # 版本号 3 已被其他功能（messages）占用过，这里跳到 4；不要复用 3。
     (4, 'onduty_unbounded_slots', 'm0004_onduty_unbounded_slots.sql'),
+    (5, 'lesson_time_overrides', 'm0005_lesson_time_overrides.sql'),
 ]
 
 

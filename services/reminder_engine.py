@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from core.schedule import lesson_times_for_date
 from core.reminder import (
     KIND_CLOCK,
     REPEAT_ONCE,
@@ -120,10 +121,14 @@ class ReminderEngine(QObject):
         try:
             store = self._store_obj()
             lesson_times = store.load_lesson_times()
+            # 当天有「临时作息」覆盖时，提醒必须按覆盖里的时间算；
+            # 没有覆盖就回退到按星期的周模板（原有行为）。
+            override = self._lesson_time_override(store, day)
             classlist = store.load_classlist_for_date(day)
         except Exception as e:                      # noqa: BLE001
             print(f'[reminder] 读取作息/课表失败: {e!r}')
-            lesson_times, classlist = {}, []
+            lesson_times, override, classlist = {}, None, []
+        lesson_times = lesson_times_for_date(lesson_times, day, override)
         school_day = is_school_day(classlist)
 
         candidates = []
@@ -133,6 +138,18 @@ class ReminderEngine(QObject):
                 candidates.append((moment, key, reminder))
         candidates.sort(key=lambda item: item[0])
         self._candidates = candidates
+
+    @staticmethod
+    def _lesson_time_override(store, day):
+        """读当天的临时作息；store 没实现这套接口（旧 FakeStore）时返回 None。"""
+        loader = getattr(store, 'load_lesson_time_overrides', None)
+        if loader is None:
+            return None
+        try:
+            return loader(day) or None
+        except Exception as e:                      # noqa: BLE001
+            print(f'[reminder] 读取当天临时作息失败: {e!r}')
+            return None
 
     # ---------- 定时 ----------
     def _on_timeout(self):

@@ -173,6 +173,40 @@ class SqliteRepository(Repository):
             )
         self._write(_do)
 
+    # ---------------- 临时作息（按日期，只影响当天）----------------
+    def get_lesson_time_overrides(self, d: date) -> list[tuple[str, str]]:
+        rows = self._execute(
+            'SELECT start_time, end_time FROM lesson_time_overrides'
+            ' WHERE date = ? ORDER BY period_index', (_to_db(d),)).fetchall()
+        return [(str(r['start_time']), str(r['end_time'])) for r in rows]
+
+    def save_lesson_time_overrides(self, d: date,
+                                   slots: list[tuple[str, str]]) -> None:
+        """重写某一天的覆盖；空列表等价于删除覆盖（只动这一天）。"""
+        entries = [(str(start), str(end)) for start, end in (slots or [])]
+
+        def _do(conn):
+            conn.execute('DELETE FROM lesson_time_overrides WHERE date = ?',
+                         (_to_db(d),))
+            conn.executemany(
+                'INSERT INTO lesson_time_overrides'
+                ' (date, period_index, start_time, end_time)'
+                ' VALUES (?, ?, ?, ?)',
+                [(_to_db(d), i + 1, start, end)
+                 for i, (start, end) in enumerate(entries)],
+            )
+        self._write(_do)
+
+    def delete_lesson_time_overrides(self, d: date) -> None:
+        self._write(lambda conn: conn.execute(
+            'DELETE FROM lesson_time_overrides WHERE date = ?', (_to_db(d),)))
+
+    def has_lesson_time_override(self, d: date) -> bool:
+        row = self._execute(
+            'SELECT 1 FROM lesson_time_overrides WHERE date = ? LIMIT 1',
+            (_to_db(d),)).fetchone()
+        return row is not None
+
     # ---------------- 值日 ----------------
     def list_onduty(self) -> list[OndutyEntry]:
         rows = self._execute(

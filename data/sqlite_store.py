@@ -96,6 +96,18 @@ class SqliteStore(Store):
     def save_lesson_times(self, mapping):
         self._repo.replace_lesson_times(mapping)
 
+    def load_lesson_time_overrides(self, d: date) -> list[tuple[str, str]]:
+        return self._repo.get_lesson_time_overrides(d)
+
+    def save_lesson_time_overrides(self, d: date, slots) -> None:
+        self._repo.save_lesson_time_overrides(d, slots)
+
+    def delete_lesson_time_overrides(self, d: date) -> None:
+        self._repo.delete_lesson_time_overrides(d)
+
+    def has_lesson_time_override(self, d: date) -> bool:
+        return self._repo.has_lesson_time_override(d)
+
     # ---------------- 值日 ----------------
     def load_onduty(self) -> DataFrame:
         entries = self._repo.list_onduty()

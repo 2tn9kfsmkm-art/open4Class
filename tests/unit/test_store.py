@@ -64,6 +64,46 @@ class TestClasslist:
         assert store.has_classlist_override(day) is False
 
 
+class TestLessonTimeOverrides:
+    """按日期的临时作息：只影响当天，周模板 lesson_times 不被改写。"""
+
+    DAY = date(2026, 11, 2)
+
+    def test_roundtrip(self, store):
+        slots = [("08:00", "08:40"), ("08:50", "09:30")]
+        store.save_lesson_time_overrides(self.DAY, slots)
+        assert store.load_lesson_time_overrides(self.DAY) == slots
+        assert store.has_lesson_time_override(self.DAY) is True
+
+    def test_empty_save_deletes_override(self, store):
+        store.save_lesson_time_overrides(self.DAY, [("07:00", "07:40")])
+        store.save_lesson_time_overrides(self.DAY, [])
+        assert store.load_lesson_time_overrides(self.DAY) == []
+        assert store.has_lesson_time_override(self.DAY) is False
+
+    def test_delete_override(self, store):
+        store.save_lesson_time_overrides(self.DAY, [("07:00", "07:40")])
+        store.delete_lesson_time_overrides(self.DAY)
+        assert store.load_lesson_time_overrides(self.DAY) == []
+
+    def test_only_that_date_changes(self, store):
+        other = date(2026, 11, 3)
+        store.save_lesson_time_overrides(self.DAY, [("07:00", "07:40")])
+        store.save_lesson_time_overrides(other, [("08:00", "08:40")])
+        store.save_lesson_time_overrides(self.DAY, [("09:00", "09:40")])
+        assert store.load_lesson_time_overrides(self.DAY) == [("09:00", "09:40")]
+        assert store.load_lesson_time_overrides(other) == [("08:00", "08:40")]
+
+    def test_weekly_template_untouched(self, store):
+        weekly = {1: [("07:40", "08:20")], 3: [("13:00", "13:40")]}
+        store.save_lesson_times(weekly)
+        store.save_lesson_time_overrides(self.DAY, [("09:00", "09:40")])
+
+        assert store.load_lesson_times() == weekly
+        assert store.load_lesson_time_overrides(self.DAY) == [("09:00", "09:40")]
+
+
+
 class TestOnduty:
     def test_roundtrip(self, store):
         df = DataFrame({

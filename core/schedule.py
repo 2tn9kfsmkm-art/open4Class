@@ -123,3 +123,31 @@ def times_for_weekday(raw, weekday: int):
         slots = raw.get(weekday) or raw.get(str(weekday)) or raw.get(1)
         return slots or DEFAULT_LESSON_TIMES
     return raw or DEFAULT_LESSON_TIMES
+
+
+def times_for_date(raw, weekday: int, override=None):
+    """某天生效的作息时间段：当天临时作息优先，否则回退到按星期的模板。
+
+    Args:
+        raw: 与 :func:`times_for_weekday` 相同的周模板。
+        weekday: 1=周一 … 7=周日（补课日"今天按星期几上课"也走这里）。
+        override: 该日期的临时作息 ``[("07:40", "08:20"), ...]``；
+            空列表/None 表示当天没有覆盖。
+
+    临时作息按**日期**存储（``lesson_time_overrides``），第二天自然失效，
+    不会改动周模板。
+    """
+    if override:
+        return list(override)
+    return times_for_weekday(raw, weekday)
+
+
+def lesson_times_for_date(raw, day, override=None) -> dict:
+    """给提醒候选点用的作息表：当天有临时作息时只用覆盖。
+
+    :func:`core.reminder.lesson_slots` 只关心目标日期是星期几；当天存在
+    临时作息时，把覆盖挂到 ``day.isoweekday()`` 下面，提醒时间才会正确。
+    """
+    if override:
+        return {day.isoweekday(): list(override)}
+    return dict(raw or {})

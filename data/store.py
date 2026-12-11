@@ -76,6 +76,27 @@ class Store(ABC):
     def save_lesson_times(self, mapping: dict) -> None:
         """整体替换作息表。"""
 
+    @abstractmethod
+    def load_lesson_time_overrides(self, d: date) -> list[tuple[str, str]]:
+        """某一天的临时作息 ``[(start, end), ...]``；没有覆盖时返回空列表。
+
+        注意：这是**按日期**的覆盖，只影响 ``d`` 这一天；周模板仍然在
+        :meth:`load_lesson_times` 里，两者不能混写。
+        """
+
+    @abstractmethod
+    def save_lesson_time_overrides(self, d: date,
+                                   slots: list[tuple[str, str]]) -> None:
+        """保存某一天的临时作息；传空列表即删除覆盖。"""
+
+    @abstractmethod
+    def delete_lesson_time_overrides(self, d: date) -> None:
+        """删除某一天的临时作息覆盖。"""
+
+    @abstractmethod
+    def has_lesson_time_override(self, d: date) -> bool:
+        """某一天是否有临时作息覆盖。"""
+
     # ---- 值日 ----
     @abstractmethod
     def load_onduty(self) -> DataFrame:

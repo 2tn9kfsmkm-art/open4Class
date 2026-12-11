@@ -3,6 +3,7 @@
 全部在临时目录里建库，不碰真实数据。
 """
 
+import sqlite3
 from datetime import date
 
 import pytest
@@ -136,6 +137,122 @@ class TestClasslist:
         assert repo.get_classlist_for_date(date(2026, 11, 2)) == ["", "数学"]
 
 
+# ------------------------------------------------------------------ 作息（周模板 + 当天覆盖）
+
+class TestLessonTimes:
+    def test_weekly_roundtrip(self, repo):
+        repo.replace_lesson_times({
+            1: [("07:40", "08:20"), ("08:30", "09:10")],
+            5: [("09:00", "09:40")],
+        })
+        assert repo.list_lesson_times() == {
+            1: [("07:40", "08:20"), ("08:30", "09:10")],
+            5: [("09:00", "09:40")],
+        }
+
+
+class TestLessonTimeOverrides:
+    """m0005：按日期存临时作息，只影响当天，不写周模板 lesson_times。"""
+
+    def test_migration_creates_table(self, db_path):
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == LATEST_VERSION
+            row = conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='table' AND name='lesson_time_overrides'").fetchone()
+            assert row is not None
+        finally:
+            conn.close()
+
+    def test_period_index_must_be_positive(self, db_path):
+        conn = connect(db_path)
+        try:
+            apply_pending(conn)
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO lesson_time_overrides"
+                    " (date, period_index, start_time, end_time)"
+                    " VALUES ('2026-11-02', 0, '07:00', '07:40')")
+        finally:
+            conn.close()
+
+    def test_roundtrip_in_period_order(self, repo):
+        day = date(2026, 11, 2)
+        slots = [("08:00", "08:40"), ("08:50", "09:30"), ("09:40", "10:20")]
+        repo.save_lesson_time_overrides(day, slots)
+        assert repo.get_lesson_time_overrides(day) == slots
+        assert repo.has_lesson_time_override(day) is True
+
+    def test_no_override_returns_empty(self, repo):
+        assert repo.get_lesson_time_overrides(date(2026, 11, 2)) == []
+        assert repo.has_lesson_time_override(date(2026, 11, 2)) is False
+
+    def test_save_only_touches_that_date(self, repo):
+        d1, d2 = date(2026, 11, 2), date(2026, 11, 3)
+        repo.save_lesson_time_overrides(d1, [("07:00", "07:40")])
+        repo.save_lesson_time_overrides(d2, [("08:00", "08:40")])
+        repo.save_lesson_time_overrides(d1, [("09:00", "09:40")])
+        assert repo.get_lesson_time_overrides(d1) == [("09:00", "09:40")]
+        assert repo.get_lesson_time_overrides(d2) == [("08:00", "08:40")]
+
+    def test_empty_list_deletes_override(self, repo):
+        day = date(2026, 11, 2)
+        repo.save_lesson_time_overrides(day, [("07:00", "07:40")])
+        repo.save_lesson_time_overrides(day, [])
+        assert repo.get_lesson_time_overrides(day) == []
+        assert repo.has_lesson_time_override(day) is False
+
+    def test_delete_override(self, repo):
+        day = date(2026, 11, 2)
+        repo.save_lesson_time_overrides(day, [("07:00", "07:40")])
+        repo.delete_lesson_time_overrides(day)
+        assert repo.get_lesson_time_overrides(day) == []
+        assert repo.has_lesson_time_override(day) is False
+
+    def test_weekly_schedule_is_not_touched(self, repo):
+        weekly = {1: [("07:40", "08:20"), ("08:30", "09:10")]}
+        repo.replace_lesson_times(weekly)
+        day = date(2026, 11, 2)
+        repo.save_lesson_time_overrides(day, [("10:00", "10:40")])
+
+        assert repo.list_lesson_times() == weekly
+        assert repo.get_lesson_time_overrides(day) == [("10:00", "10:40")]
+
+        # 反向：重写周模板也不会清掉当天覆盖
+        repo.replace_lesson_times({2: [("07:00", "07:40")]})
+        assert repo.get_lesson_time_overrides(day) == [("10:00", "10:40")]
+        assert repo.list_lesson_times() == {2: [("07:00", "07:40")]}
+
+    def test_upgrade_from_version_four_keeps_weekly_schedule(
+            self, db_path, monkeypatch):
+        full = list(migrate.MIGRATIONS)
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full[:-1])
+        conn = connect(db_path)
+        try:
+            assert apply_pending(conn) == 4
+            conn.execute(
+                "INSERT INTO lesson_times"
+                " (weekday, period_index, start_time, end_time)"
+                " VALUES (1, 1, '07:40', '08:20')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(migrate, "MIGRATIONS", full)
+        repo = SqliteRepository(db_path)
+        try:
+            assert repo.list_lesson_times() == {1: [("07:40", "08:20")]}
+            day = date(2026, 11, 2)
+            repo.save_lesson_time_overrides(day, [("09:00", "09:40")])
+            assert repo.get_lesson_time_overrides(day) == [("09:00", "09:40")]
+            assert repo.list_lesson_times() == {1: [("07:40", "08:20")]}
+        finally:
+            repo.close()
+
+
+
 # ------------------------------------------------------------------ 值日
 
 class TestOnduty:
@@ -170,14 +287,15 @@ class TestOnduty:
 
 # ------------------------------------------------------------------ 值日：动态行数
 
-# 版本号 3 已被外部功能（messages）占用，所以 onduty 迁移是 4
-LATEST_VERSION = 4
+# 版本号 3 已被外部功能（messages）占用，所以 onduty 迁移是 4；
+# 临时作息覆盖是 5。
+LATEST_VERSION = 5
 
 
 class TestOndutyDynamicSlots:
     """m0004 起每天不再限制 5 个位置；replace_onduty_for_date 只换一天。"""
 
-    def test_fresh_db_latest_version_is_four(self, db_path):
+    def test_fresh_db_latest_version(self, db_path):
         conn = connect(db_path)
         try:
             assert apply_pending(conn) == LATEST_VERSION
@@ -247,7 +365,8 @@ class TestOndutyDynamicSlots:
 
             monkeypatch.setattr(migrate, "MIGRATIONS", full)
             assert [m[1] for m in pending(conn)] == [
-                "lesson_times", "onduty_unbounded_slots"]
+                "lesson_times", "onduty_unbounded_slots",
+                "lesson_time_overrides"]
         finally:
             conn.close()
 
@@ -281,7 +400,8 @@ class TestOndutyDynamicSlots:
         conn = connect(db_path)
         try:
             # 关键：MAX(version)=3，但我们的迁移 name 还没应用过
-            assert [m[1] for m in pending(conn)] == ["onduty_unbounded_slots"]
+            assert [m[1] for m in pending(conn)] == [
+                "onduty_unbounded_slots", "lesson_time_overrides"]
             assert apply_pending(conn) == LATEST_VERSION
             assert current_version(conn) == LATEST_VERSION
             assert pending(conn) == []

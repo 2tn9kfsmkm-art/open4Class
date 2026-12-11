@@ -23,6 +23,7 @@ from ui.component.nonmodal import SingleDialogMixin
 from ui.window.message_editor import wn_Message
 from ui.window.setup_wizard import SetupWizard
 from ui.window.table_editor import TableEditor
+from ui.component.temp_schedule_editor import TempScheduleEditor
 from ui.window.today_onduty_editor import TodayOndutyEditor
 from ui.component.tray import TrayIcon
 from ui.tokens import COLORS
@@ -52,15 +53,71 @@ def ensure_data_json():
             json.dump({'last_login': datetime.today().strftime('%Y%m%d')}, f)
 
 
-def _save_today_classlist(df):
+def _save_today_classlist(df, day=None):
     """把"今日课表"的编辑结果写成当天的临时课表（覆盖周模板）。"""
     try:
         if df.shape[1] == 0:
             return
         courses = [str(v) for v in df.iloc[:, 0].tolist()]
-        shared_store().save_classlist_override(today.date(), courses)
+        shared_store().save_classlist_override(day or today.date(), courses)
     except Exception as e:                      # noqa: BLE001
         print(f'[classlist] 保存临时课表失败: {e!r}')
+
+
+def save_today_classlist_and_times(df, side, day=None):
+    """保存今日课表 + 当天临时作息（面板值等于原作息时删掉当天覆盖）。
+
+    先 ``side.collect()`` 校验时间：填错（结束不晚于开始）直接抛
+    ``ValueError``，课表和作息都不落库，由 TableEditor 弹「保存失败」。
+    抽成模块级函数是为了能用 tmp 库直接测，不用构造整个 Main 窗口。
+    """
+    day = day or today.date()
+    slots = side.collect()
+    _save_today_classlist(df, day)
+    store = shared_store()
+    if side.matches_original():
+        store.delete_lesson_time_overrides(day)
+    else:
+        store.save_lesson_time_overrides(day, slots)
+
+
+def weekly_times_for_today(day=None):
+    """今天"按星期几"的原作息（周模板）：数据库周模板 > settings 旧配置。
+
+    **不含**当天的临时作息覆盖：「恢复原作息」和保存时判断"面板值是否
+    等于原作息"都以这份为基准。悬浮窗/提醒要的是"今天生效值"，用
+    :func:`lesson_times_for_today`。
+    """
+    from core.schedule import times_for_weekday
+    from config import get_today_weekday
+
+    day = day or datetime.now().date()
+    weekday = get_today_weekday() or day.isoweekday()
+    try:
+        raw = shared_store().load_lesson_times()
+        if raw:
+            return times_for_weekday(raw, weekday)
+    except Exception as e:                      # noqa: BLE001
+        print(f'[schedule] 读取周模板作息失败: {e!r}')
+    return times_for_weekday(
+        load_user_settings().get('lesson_times'), weekday)
+
+
+def lesson_times_for_today(day=None):
+    """今天生效的作息：当天临时作息 > 今天的周模板。
+
+    只影响「今天」：临时作息按日期存在 ``lesson_time_overrides`` 里，
+    明天（不同日期）自然回退到周模板。抽成模块级函数是为了能脱离 Main
+    单独测试（不用构造整个窗口）。
+    """
+    day = day or datetime.now().date()
+    try:
+        override = shared_store().load_lesson_time_overrides(day)
+        if override:
+            return list(override)
+    except Exception as e:                      # noqa: BLE001
+        print(f'[schedule] 读取当天临时作息失败: {e!r}')
+    return weekly_times_for_today(day)
 
 
 def _save_today_onduty(df):
@@ -330,19 +387,8 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
     # ---------- 悬浮窗数据 ----------
     def _today_lesson_times(self):
-        """优先用数据库里的作息（按星期），没有再退回 settings 里的旧配置。"""
-        from core.schedule import times_for_weekday
-        from config import get_today_weekday
-
-        weekday = get_today_weekday() or datetime.now().isoweekday()
-        try:
-            raw = shared_store().load_lesson_times()
-            if raw:
-                return times_for_weekday(raw, weekday)
-        except Exception:                       # noqa: BLE001
-            pass
-        return times_for_weekday(
-            load_user_settings().get('lesson_times'), weekday)
+        """优先用数据库里的作息（当天临时作息 > 按星期），再退回 settings。"""
+        return lesson_times_for_today()
 
     def _today_courses(self) -> list:
         try:
@@ -774,23 +820,44 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         n_rows = self.data['model_classlist_today']._df.shape[0]
         show_size = f'{max(n_rows + 1, 2)}x5'
 
+        # 左侧「临时作息（仅今天）」：面板显示今天生效值（有覆盖用覆盖），
+        # 但"原作息"基准必须是周模板 —— 否则已有覆盖时点完成/恢复原作息
+        # 会把覆盖本身当成基准，误删覆盖或"恢复"成覆盖值。
+        # 只动这个日期，周模板和其他日期都不碰。
+        day = today.date()
+        weekly_times = weekly_times_for_today(day)
+        try:
+            override = shared_store().load_lesson_time_overrides(day)
+        except Exception as e:                  # noqa: BLE001
+            print(f'[classlist] 读取当天临时作息失败: {e!r}')
+            override = []
+        side = TempScheduleEditor(rows=n_rows)
+        side.set_original(weekly_times)
+        side.set_times(override or weekly_times)
+
+        def _save_classlist_and_times(df):
+            """保存课表 + 当天临时作息；面板值等于原作息时删掉覆盖。"""
+            save_today_classlist_and_times(df, side, day)
+
         if len(selected_index):
             dlg = TableEditor(
                 self.data['model_classlist_today'],
                 selected_index=selected_index,
                 filter=self.data['classes'], title='调整课表',
                 savepath='',
-                on_save=_save_today_classlist,
+                on_save=_save_classlist_and_times,
                 show_size=show_size, default_simple=True,
-                row_ops=True)                       # ← 允许加/删行
+                row_ops=True,                       # ← 允许加/删行
+                side_widget=side)                   # ← 左侧临时作息面板
         else:
             dlg = TableEditor(
                 self.data['model_classlist_today'],
                 filter=self.data['classes'], title='调整课表',
                 savepath='',
-                on_save=_save_today_classlist,
+                on_save=_save_classlist_and_times,
                 default_simple=True, show_size=show_size,
-                row_ops=True)                       # ← 允许加/删行
+                row_ops=True,                       # ← 允许加/删行
+                side_widget=side)                   # ← 左侧临时作息面板
 
         self.track_dialog('wn_classlist', dlg)
         dlg.finished.connect(self._after_classlist_edit)
@@ -801,6 +868,13 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         self.data.classlist_chain.play(self)
         self.classlist_tv.clearSelection()
         self.classlist_tv.setCurrentIndex(QModelIndex())
+        # 保存后重算提醒候选点：当天临时作息改了，提醒时间必须跟着变。
+        # 取消（Rejected）时数据没变，不重算，免得把刚算好的候选点/触发窗口弄丢。
+        if _result == QDialog.Accepted:
+            try:
+                self.reminder_engine.reload()
+            except Exception as e:              # noqa: BLE001
+                log('reminder', f'课表/临时作息保存后重载失败: {e!r}')
 
     def openWn_Onduty(self, stu: QModelIndex|None = None):
         """双击主页值日表 → 调整今日值日。
