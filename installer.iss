@@ -31,6 +31,8 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=installer
 OutputBaseFilename=ClassManager-Setup-{#APPVERSION}
+; GPL v3 许可证（与本文件同目录）：Inno 会自动插入许可证页，必须接受才能继续
+LicenseFile=LICENSE
 SetupIconFile=resources\icon.ico
 UninstallDisplayName={#APPNAME}
 UninstallDisplayIcon={app}\{#APPEXE}

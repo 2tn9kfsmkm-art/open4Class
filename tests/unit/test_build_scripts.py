@@ -206,3 +206,33 @@ def test_main_build_stays_standalone_without_onefile_flags():
     assert '--output-dir=build' in args
     assert '--onefile' not in args
     assert '--onefile-no-compression' not in args
+
+
+# ---------------------------------------------------------------- GPL 许可证页
+# 项目是 GPL-3.0-or-later：安装包必须展示许可证，用户接受后才能继续。
+
+def _iss_setup_directives(text: str) -> dict:
+    """把 installer.iss 的 [Setup] 段解析成 ``{指令: 值}``。"""
+    directives = {}
+    for line in _iss_section(text, 'Setup'):
+        key, sep, value = line.partition('=')
+        if sep:
+            directives[key.strip()] = value.strip()
+    return directives
+
+
+def test_installer_requires_gpl_license_acceptance():
+    directives = _iss_setup_directives(_iss_text())
+    assert directives.get('LicenseFile') == 'LICENSE', (
+        'installer.iss 的 [Setup] 必须写 LicenseFile=LICENSE，'
+        'Inno 才会插入“必须接受 GPL 才能继续”的许可证页')
+    # 相对路径：LICENSE 与 installer.iss 同级（Inno 按脚本所在目录解析）
+    assert (ROOT / 'LICENSE').is_file(), 'LICENSE 文件缺失'
+
+
+def test_license_file_is_gpl_v3():
+    license_text = (ROOT / 'LICENSE').read_text(encoding='utf-8-sig')
+    # GPL 全文的标题行是居中缩进的，去掉前导空白后以标准标题开头
+    assert license_text.lstrip().startswith('GNU GENERAL PUBLIC LICENSE'), (
+        'LICENSE 不是 GNU GPL 文本：安装包许可证页会显示错误内容')
+    assert 'Version 3' in license_text[:200], 'LICENSE 应为 GPL v3 全文'
