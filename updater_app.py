@@ -3,7 +3,10 @@
 主程序确认更新后会启动本程序并立刻退出。本程序负责：
 
 1. 等主程序进程（``--pid``）退出；超过 ``--wait`` 秒仍不退出时用
-   ``taskkill /PID <pid> /T /F`` 强制结束，确保安装时文件不被占用；
+   ``taskkill /PID <pid> /F`` 强制结束，确保安装时文件不被占用。
+   **不能加 ``/T``**：本程序就是主程序 ``Popen`` 出来的子进程，``/T`` 会
+   结束整棵进程树（包括 updater 自己），更新流程会在「打开安装包」前
+   静默中断；
 2. 用 ``subprocess.Popen([installer])`` **正常打开**安装包——绝不传
    ``/SILENT``、``/CLOSEAPPLICATIONS`` 等静默参数，用户按安装向导操作；
 3. 安装器自己的 ``[Run]`` 段会在装完后启动新版本。
@@ -216,7 +219,12 @@ def _no_window_flags():
 
 
 def terminate_process(pid):
-    """``taskkill /PID <pid> /T /F`` 强制结束主程序（含子进程）。
+    """``taskkill /PID <pid> /F`` 强制结束主程序。
+
+    **不要加 ``/T``**：updater 自己就是主程序 ``Popen`` 出来的子进程，
+    ``/T`` 会结束整棵进程树，把 updater 一并杀掉，后面的「打开安装包」
+    永远不会执行（实测 update.log 在 taskkill 那行直接中断）。主程序的
+    子进程由主程序退出时自行处理，这里只精确结束目标 pid。
 
     Returns:
         True 表示 taskkill 报告成功；False 表示失败（进程可能已经退出）。
@@ -227,7 +235,7 @@ def terminate_process(pid):
         return False
     if pid <= 0:
         return False
-    command = ['taskkill', '/PID', str(pid), '/T', '/F']
+    command = ['taskkill', '/PID', str(pid), '/F']
     try:
         result = subprocess.run(
             command, stdin=subprocess.DEVNULL,

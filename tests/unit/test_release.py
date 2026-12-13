@@ -1539,7 +1539,12 @@ class TestUpdaterAppProcess:
     def test_zero_pid_means_no_wait(self):
         assert updater_app.wait_for_process_exit(0, 0.0) is True
 
-    def test_terminate_uses_taskkill_tree_force(self, monkeypatch):
+    def test_terminate_uses_force_without_tree(self, monkeypatch):
+        """updater 是主程序 Popen 出来的子进程：taskkill 必须不带 /T。
+
+        带 /T 会结束整棵进程树，把 updater 自己也杀掉，导致「强关主程序后
+        打开安装包」的流程永远走不到（实测 update.log 在 taskkill 处中断）。
+        """
         calls = []
 
         def fake_run(command, **kwargs):
@@ -1548,7 +1553,12 @@ class TestUpdaterAppProcess:
 
         monkeypatch.setattr(updater_app.subprocess, 'run', fake_run)
         assert updater_app.terminate_process(4321) is True
-        assert calls[0][0] == ['taskkill', '/PID', '4321', '/T', '/F']
+        command = calls[0][0]
+        assert command == ['taskkill', '/PID', '4321', '/F']
+        assert '/T' not in [str(part).upper() for part in command]
+        # 精确结束目标 pid：只强关，不波及 updater 自身/其它兄弟进程
+        assert command[1:3] == ['/PID', '4321']
+        assert command[-1] == '/F'
 
     def test_terminate_failure_is_reported(self, monkeypatch):
         monkeypatch.setattr(
@@ -1637,7 +1647,11 @@ class TestUpdaterAppRun:
         code = updater_app.run(['--installer', str(installer), '--pid', '4321'])
         assert code == 0
         assert order == [('kill', 4321), ('open', str(installer))]
-        assert '强制结束' in _read_log(isolated_update_log)
+        text = _read_log(isolated_update_log)
+        # 强关后必须继续走完流程：确认主程序已结束 → 正常打开安装包
+        assert '强制结束' in text
+        assert '主程序已被强制结束' in text
+        assert '已正常打开安装包' in text
 
     def test_still_running_after_force_kill_aborts(self, monkeypatch, tmp_dir,
                                                    isolated_update_log):
