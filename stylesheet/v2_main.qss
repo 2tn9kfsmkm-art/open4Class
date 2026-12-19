@@ -112,7 +112,7 @@ QFrame#v2Period[current="true"] QLabel { color: @primary-deep; }
 
 QLabel#v2PeriodIdx  { font-size: @font-body; color: rgba(255,255,255,184); }
 QLabel#v2PeriodName { font-size: @font-h2; font-weight: bold; }
-QLabel#v2PeriodTime { font-size: @font-small; color: rgba(255,255,255,184); }
+QLabel#v2PeriodTime { font-size: @font-body; color: rgba(255,255,255,184); }
 
 /* ---------------- 中左：值日 / 应用 / 点名 ---------------- */
 QFrame#v2Panel {
@@ -270,8 +270,14 @@ QScrollArea#v2ScheduleScroll, QScrollArea#v2MsgScroll,
 QScrollArea#v2ScheduleScroll > QWidget > QWidget,
 QScrollArea#v2MsgScroll > QWidget > QWidget { background: transparent; border: none; }
 
-/* 左侧红栏底部校徽 */
+/* 左侧红栏底部校徽：透明底，去掉主 QSS 给 QWidget 的白底 */
 QWidget#v2LogoBox { background: transparent; }
+QWidget#v2Schedule QLabel#v2Logo {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+}
 QWidget#v2Schedule QScrollBar::handle:vertical {
     background: rgba(255, 255, 255, 110);
 }

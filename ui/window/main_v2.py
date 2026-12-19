@@ -451,7 +451,7 @@ class MainV2(QWidget):
             + self._top_content_box.spacing(),
         )
         self._top_bar.setFixedHeight(top_h)
-        self._schedule_head.setFixedHeight(self._px(40))
+        self._schedule_head.setFixedHeight(self._px(44))
         # 一行放不下时按宽度隐藏次要信息，而不是换行
         self.next_pill.setVisible(width >= 1500)
         self.progress_time.setVisible(width >= 1100)
@@ -535,8 +535,8 @@ class MainV2(QWidget):
         inner = QWidget()
         inner.setObjectName('v2ScheduleInner')
         self._schedule_box = QVBoxLayout(inner)
-        self._schedule_box.setContentsMargins(10, 4, 10, 4)
-        self._schedule_box.setSpacing(2)
+        self._schedule_box.setContentsMargins(12, 10, 12, 10)
+        self._schedule_box.setSpacing(5)
         self._schedule_box.setSizeConstraint(
             QLayout.SizeConstraint.SetMinAndMaxSize)
         self._schedule_box.addStretch(1)
@@ -556,6 +556,8 @@ class MainV2(QWidget):
         lb.setSpacing(0)
         lb.addStretch(1)
         self.logo_lbl = QLabel()
+        self.logo_lbl.setObjectName('v2Logo')
+        self.logo_lbl.setAutoFillBackground(False)
         self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
         self.logo_lbl.setSizePolicy(
@@ -880,8 +882,8 @@ class MainV2(QWidget):
                     ' border: 1px solid rgba(255, 255, 255, 48);'
                     ' border-radius: 10px; }')
             v = QHBoxLayout(frame)
-            v.setContentsMargins(9, 2, 9, 2)
-            v.setSpacing(6)
+            v.setContentsMargins(12, 6, 12, 6)
+            v.setSpacing(8)
 
             idx = QLabel(f'第 {i + 1} 节')
             idx.setObjectName('v2PeriodIdx')
@@ -915,7 +917,7 @@ class MainV2(QWidget):
                 lbl.ensurePolished()
             frame.setMinimumHeight(
                 max(lbl.fontMetrics().height() for lbl in (idx, name, timing))
-                + 8)
+                + 12)
             # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
             frame.mouseDoubleClickEvent = (
                 lambda event, slot=i: self._edit_classlist(slot))
@@ -1205,8 +1207,8 @@ class MainV2(QWidget):
                             Qt.AspectRatioMode.KeepAspectRatio,
                             Qt.TransformationMode.SmoothTransformation)
         self.logo_lbl.setPixmap(scaled)
-        # 只定高度，宽度交给右栏；这样换图不会反过来把侧栏撑宽。
-        self.logo_lbl.setFixedHeight(scaled.height() + 4)
+        # 只定高度，宽度交给侧栏；透明背景，避免红栏上出现白条
+        self.logo_lbl.setFixedHeight(scaled.height())
         self._logo_key = key
 
     # ---- 窗口尺寸变化时重算布局与校徽
