@@ -9,6 +9,7 @@ QFrame#v2TopBar {
     background: @white;
     border-bottom: 1px solid @v2-line;
 }
+QWidget#v2TopContent { background: transparent; }
 QLabel#v2ProgressTitle {
     font-size: @font-h1;
     font-weight: bold;
@@ -37,53 +38,51 @@ QProgressBar#v2Progress::chunk {
     background: @primary;
 }
 
-/* ---------------- 右栏（侧栏） ---------------- */
-QWidget#v2Sidebar {
-    background: @primary;
-}
-QWidget#v2TopInfo { background: transparent; }
-QWidget#v2TopInfo QLabel { color: @neutral-800; }
-QWidget#v2TopInfo QLabel#v2Class { font-size: @font-h2; }
-QWidget#v2TopInfo QLabel#v2School { font-size: @font-small; color: @neutral-650; }
-QWidget#v2TopInfo QLabel#v2ClockDate,
-QWidget#v2TopInfo QLabel#v2ClockTime,
-QWidget#v2TopInfo QLabel#v2ClockWeek { font-size: @font-body; color: @neutral-800; }
-QWidget#v2TopInfo QLabel#v2CdLabel { font-size: @font-body; color: @neutral-650; }
-QWidget#v2TopInfo QLabel#v2CdValue { font-size: @font-h1; color: @primary; }
-QWidget#v2TopInfo QLabel#v2CdUnit { font-size: @font-body; color: @neutral-650; }
-QWidget#v2Sidebar QLabel {
-    color: @white;
-}
+/* ---------------- 顶部通栏信息：班级 / 日期 / 时间 / 倒计时 ---------------- */
 QLabel#v2School {
     font-size: @font-body;
-    color: @white;
+    color: @neutral-650;
     background: transparent;
 }
 QLabel#v2Class {
-    font-size: @font-h2;
+    font-size: @font-h1;
     font-weight: bold;
+    color: @primary;
     background: transparent;
 }
-QLabel#v2ClockDate, QLabel#v2ClockTime, QLabel#v2ClockWeek {
-    font-weight: bold;
+QLabel#v2ClockDate {
+    font-size: @font-body;
+    color: @neutral-650;
     background: transparent;
 }
-QLabel#v2ClockDate { font-size: @font-h2; }
-QLabel#v2ClockTime { font-size: @font-h1; }
-QLabel#v2ClockWeek { font-size: @font-h2; }
-QLabel#v2CdLabel   { font-size: @font-h2; font-weight: bold; }
-QLabel#v2CdValue   { font-size: @font-display; font-weight: bold; }
-QLabel#v2CdUnit    { font-size: @font-h2; font-weight: bold; }
-QPushButton#v2Settings {
-    color: @white;
-    background: rgba(255, 255, 255, 31);
-    border: 1px solid rgba(255, 255, 255, 51);
-    border-radius: 8px;
-    font-size: @font-h2;
+QLabel#v2ClockTime {
+    font-size: @font-h1;
     font-weight: bold;
-    min-height: 44px;
+    color: @neutral-900;
+    background: transparent;
 }
-QPushButton#v2Settings:hover { background: rgba(255, 255, 255, 51); }
+QLabel#v2ClockWeek {
+    font-size: @font-body;
+    color: @neutral-600;
+    background: transparent;
+}
+QLabel#v2CdLabel {
+    font-size: @font-body;
+    color: @neutral-650;
+    background: transparent;
+}
+QLabel#v2CdValue {
+    font-size: @font-h1;
+    font-weight: bold;
+    color: @primary;
+    background: transparent;
+}
+QLabel#v2CdUnit {
+    font-size: @font-body;
+    color: @neutral-650;
+    background: transparent;
+}
+QWidget#v2CdItem { background: transparent; }
 
 /* ---------------- 左栏：课表 ---------------- */
 QWidget#v2Schedule {
@@ -113,7 +112,7 @@ QFrame#v2Period[current="true"] QLabel { color: @primary-deep; }
 
 QLabel#v2PeriodIdx  { font-size: @font-body; color: rgba(255,255,255,184); }
 QLabel#v2PeriodName { font-size: @font-h2; font-weight: bold; }
-QLabel#v2PeriodTime { font-size: @font-body; color: rgba(255,255,255,184); }
+QLabel#v2PeriodTime { font-size: @font-small; color: rgba(255,255,255,184); }
 
 /* ---------------- 中左：值日 / 应用 / 点名 ---------------- */
 QFrame#v2Panel {
@@ -121,12 +120,15 @@ QFrame#v2Panel {
     border-bottom: 1px solid @v2-line;
 }
 QFrame#v2AppPanel {
-    background: @v2-paper;
-    border: 1px solid @v2-line;
-    border-radius: 10px;
+    background: transparent;
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 51);
+    border-radius: 0;
 }
-QFrame#v2AppPanel QLabel#v2PanelTitle { color: @neutral-900; }
-QFrame#v2AppPanel QLabel#v2PanelSub { color: @neutral-500; }
+QWidget#v2Schedule QFrame#v2AppPanel QLabel#v2PanelTitle { color: @white; }
+QWidget#v2Schedule QFrame#v2AppPanel QLabel#v2PanelSub {
+    color: rgba(255, 255, 255, 184);
+}
 QLabel#v2PanelTitle {
     font-size: @font-h2;
     font-weight: bold;
@@ -158,11 +160,11 @@ QLabel#v2DutyNames { font-size: @font-h2; font-weight: bold; color: @neutral-900
 QToolButton#v2App {
     background: transparent;
     border: none;
-    color: @neutral-650;
+    color: @white;
     font-size: @font-body;
     padding: 4px 2px;
 }
-QToolButton#v2App:hover { background: @v2-chip; border-radius: 8px; }
+QToolButton#v2App:hover { background: rgba(255, 255, 255, 31); border-radius: 8px; }
 
 QFrame#v2RandomRow {
     background: transparent;
@@ -270,3 +272,12 @@ QWidget#v2MsgInner, QWidget#v2MsgInner > QWidget { background: transparent; }
 QScrollArea#v2ScheduleScroll, QScrollArea#v2MsgScroll,
 QScrollArea#v2ScheduleScroll > QWidget > QWidget,
 QScrollArea#v2MsgScroll > QWidget > QWidget { background: transparent; border: none; }
+
+/* 左侧红栏底部校徽 */
+QWidget#v2LogoBox { background: transparent; }
+QWidget#v2Schedule QScrollBar::handle:vertical {
+    background: rgba(255, 255, 255, 110);
+}
+QWidget#v2Schedule QScrollBar::handle:vertical:hover {
+    background: rgba(255, 255, 255, 160);
+}

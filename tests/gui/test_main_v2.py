@@ -98,14 +98,14 @@ class TestEditors:
         assert 'background' in card.styleSheet()
         labels = card.findChildren(QLabel)
         assert labels
-        # 卡片高度必须容得下三行真实字高，不能叠字
-        need = sum(lbl.fontMetrics().height() for lbl in labels) + 12
+        # 紧凑单行卡片必须容得下最高文字和上下留白，不能叠字
+        need = max(lbl.fontMetrics().height() for lbl in labels) + 8
         assert card.height() >= need
         colors = ' '.join(lbl.styleSheet() for lbl in labels)
         assert '#FFFFFF' in colors.upper()
         # 侧栏底色必须是「只命中容器」的规则，不能是不带选择器的内联样式
         assert 'QWidget#v2Schedule' in v2.schedule_wrap.styleSheet()
-        assert v2.sidebar.objectName() == 'v2TopInfo'
+        assert v2.sidebar.objectName() == 'v2Schedule'
 
     def test_schedule_click_after_model_replacement_uses_new_model(self, v2):
         # 模拟编辑器保存后 chain.play 换了一个新 model
@@ -191,12 +191,46 @@ class TestAppGrid:
 
 
 class TestLayoutDetails:
-    def test_top_info_is_in_header_and_centers_class_text(self, v2):
+    def test_top_bar_holds_class_clock_and_countdowns(self, v2):
         v2.refresh()
-        assert v2.sidebar.objectName() == 'v2TopInfo'
-        assert v2.sidebar.parentWidget() is v2._top_bar
-        assert v2.school_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
-        assert v2.class_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
+        # 顶部通栏贯穿整个窗口，班级/日期/时间/倒计时都在里面
+        assert v2._top_bar.width() == v2.width()
+        for label in (v2.school_lbl, v2.class_lbl, v2.clock_date,
+                      v2.clock_time, v2._cd_box.itemAt(0).widget()):
+            assert v2._top_bar.isAncestorOf(label)
+        # 右栏已取消， sidebar 现在指左侧红色导航栏
+        assert v2.sidebar is v2.schedule_wrap
+        assert v2.sidebar.objectName() == 'v2Schedule'
+        # 历史遗留的设置按钮删除
+        assert not hasattr(v2, 'settings_btn')
+        # 校徽在校徽容器里、位于左栏
+        assert v2.sidebar.isAncestorOf(v2.logo_lbl)
+
+    def test_twelve_schedule_periods_fit_at_1080p(self, v2):
+        from PySide6.QtWidgets import QScrollArea
+
+        courses = ['语文', '数学', '英语', '物理', '化学', '生物',
+                   '政治', '历史', '地理', '体育', '晚自习', '班会']
+        times = [(f'{8 + i:02d}:00', f'{8 + i:02d}:40') for i in range(12)]
+        v2.setGeometry(0, 0, 1920, 1080)
+        v2.main.data['model_classlist_today'] = PandasQItemModel(
+            data=DataFrame({'x': courses}))
+        v2.main.classlist_tv.setModel(v2.main.data['model_classlist_today'])
+        v2.main._today_lesson_times = lambda: times
+        v2.main._today_courses = lambda: courses
+        for attr in ('_signature', '_responsive_key', '_app_sig', '_duty_sig',
+                     '_msg_sig', '_cd_sig', '_logo_key'):
+            setattr(v2, attr, None)
+        v2._apply_responsive_metrics()
+        v2.refresh()
+
+        cards = [w for w in
+                 (v2._schedule_box.itemAt(i).widget()
+                  for i in range(v2._schedule_box.count()))
+                 if w is not None and w.objectName() == 'v2Period']
+        assert len(cards) == 12
+        scroll = v2.findChild(QScrollArea, 'v2ScheduleScroll')
+        assert v2._schedule_box.sizeHint().height() <= scroll.viewport().height()
 
     def test_message_add_button_opens_editor(self, v2):
         v2.msg_add_btn.click()
