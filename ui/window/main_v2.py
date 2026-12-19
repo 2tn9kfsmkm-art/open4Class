@@ -310,10 +310,10 @@ class MainV2(QWidget):
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
-        grid.setColumnStretch(0, 13)
-        grid.setColumnStretch(1, 26)      # 中左栏收窄，给消息让位
-        grid.setColumnStretch(2, 42)
-        grid.setColumnStretch(3, 0)       # 右栏宽度由 v1 同款公式固定，不再按比例拉宽
+        grid.setColumnStretch(0, 18)
+        grid.setColumnStretch(1, 27)
+        grid.setColumnStretch(2, 55)
+        grid.setColumnStretch(3, 0)
         grid.setRowStretch(1, 1)
         self._grid = grid
 
@@ -336,8 +336,8 @@ class MainV2(QWidget):
         bar.setObjectName('v2TopBar')
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._top_bar = bar
+        self._top_box = box = QVBoxLayout(bar)
         bar.setFixedHeight(self._px(96))
-        box = QVBoxLayout(bar)
         box.setContentsMargins(28, 12, 28, 12)
         box.setSpacing(8)
 
@@ -359,7 +359,7 @@ class MainV2(QWidget):
         self.progress.setRange(0, 100)      # _refresh_progress 传入的是 0-100 百分比
         box.addWidget(self.progress)
 
-        grid.addWidget(bar, 0, 1, 1, 2)
+        grid.addWidget(bar, 0, 0, 1, 3)
 
     def _px(self, n: int) -> int:
         """布局密度：同时考虑全局字号和窗口尺寸，不把 4K 当成放大画布。"""
@@ -378,23 +378,21 @@ class MainV2(QWidget):
             return
         self._responsive_key = key
 
-        # 左栏仍按比例给下限；右栏用 v1 的公式：max(260, 最长文字 + 60)。
-        left_min = max(170, min(320, round(width * 0.13)))
+        # 左侧课表/应用栏保持紧凑，消息和班务获得主要空间。
+        left_min = max(190, min(330, round(width * 0.18)))
         self.schedule_wrap.setMinimumWidth(left_min)
-        self._fit_sidebar_width()
 
         # 顶栏高度由真实字体尺寸决定，避免高 DPI 下 96px 装不下两行内容。
         self.progress.setFixedHeight(max(8, self._px(12)))
         text_h = max(lbl.sizeHint().height() for lbl in (
             self.progress_title, self.progress_time, self.next_pill))
-        top_h = max(self._px(96),
-                    text_h + self.progress.sizeHint().height() + self._px(30))
+        top_h = max(self._px(230),
+                    text_h + self.progress.sizeHint().height() + self._px(140))
         self._top_bar.setFixedHeight(top_h)
-        self._schedule_head.setFixedHeight(top_h)
-        self._side_head.setFixedHeight(top_h)
+        self._schedule_head.setFixedHeight(self._px(54))
         self.next_pill.setVisible(width >= 1180)
 
-        self._cd_box.setSpacing(max(12, min(34, round(height * 0.035))))
+        self._cd_box.setSpacing(max(8, min(18, round(height * 0.015))))
         self._app_sig = None                 # 宽度变了，应用网格列数也要重算
         self._logo_key = None
         self._refresh_apps()
@@ -481,6 +479,8 @@ class MainV2(QWidget):
         scroll = QScrollArea()
         scroll.setObjectName('v2ScheduleScroll')
         scroll.setWidgetResizable(True)
+        scroll.setSizePolicy(QSizePolicy.Policy.Expanding,
+                             QSizePolicy.Policy.Expanding)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         inner = QWidget()
         inner.setObjectName('v2ScheduleInner')
@@ -498,18 +498,12 @@ class MainV2(QWidget):
         from ui.component.touch import enable_touch_scroll
         enable_touch_scroll(scroll)
 
-        grid.addWidget(wrap, 0, 0, 2, 1)
+        grid.addWidget(wrap, 1, 0, 1, 1)
 
     # ------------------------------------------------ 布局：中左
     def _build_middle(self, grid: QGridLayout):
         # 中左整栏外层滚动：值日至少 5 行、超过 5 行时整栏变高，
         # 窗口不够高就滚动整栏，而不是把下面的应用区压到重叠。
-        outer = QScrollArea()
-        outer.setObjectName('v2MidScroll')
-        outer.setWidgetResizable(True)
-        outer.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        _transparent_scroll(outer)
-
         mid = QWidget()
         mid.setObjectName('v2MidInner')
         self._mid = mid
@@ -517,21 +511,22 @@ class MainV2(QWidget):
         self._mid_box = box
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
-        box.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+        box.setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
 
         # 值日（不再内部滚动，交给外层整栏滚动）
         duty_frame, duty_box = _panel('值日生', scroll=False)
         duty_box.addStretch(1)
         self._duty_frame = duty_frame
         self._duty_box = duty_box
-        box.addWidget(duty_frame, 34)
+        box.addWidget(duty_frame, 1)
 
         # 应用
         app_frame, app_box = _panel('应用', '双击图标即可启动', scroll=False)
+        app_frame.setObjectName('v2AppPanel')
         app_box.addStretch(1)
         self._app_frame = app_frame
         self._app_box = app_box
-        box.addWidget(app_frame, 44)
+        # 应用并入左侧课表栏底部，形成轻量导航区。
 
         # 随机点名：压成一行，标题 + 按钮
         rand_frame = QFrame()
@@ -552,13 +547,12 @@ class MainV2(QWidget):
         row.addStretch(1)
         row.addWidget(self.random_btn)
         box.addWidget(rand_frame, 0)
-
-        outer.setWidget(mid)
         _clear_bg(mid)
-        from ui.component.touch import enable_touch_scroll
-        enable_touch_scroll(outer)
-        self._mid_scroll = outer
-        grid.addWidget(outer, 1, 1)
+        self._mid_scroll = mid
+        grid.addWidget(mid, 1, 1)
+        app_frame.setMaximumHeight(self._px(250))
+        self._schedule_box.insertWidget(self._schedule_box.count() - 1,
+                                        app_frame)
 
     # ------------------------------------------------ 布局：中右消息
     def _build_messages(self, grid: QGridLayout):
@@ -612,18 +606,22 @@ class MainV2(QWidget):
         side.setObjectName('v2Sidebar')
         side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.sidebar = side
-        _paint_primary_bg(side)
-        box = QVBoxLayout(side)
+        side.setObjectName('v2TopInfo')
+        side.setStyleSheet('')
+        _clear_bg(side)
+        box = QHBoxLayout(side)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(0)
+        box.setSpacing(18)
 
         # 学校 / 班级（顶部一行，与右栏连成一体）
         head = QWidget()
         self._side_head = head
-        head.setFixedHeight(self._px(96))
+        head.setMinimumHeight(self._px(120))
+        head.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Fixed)
         _clear_bg(head)
         hbox = QVBoxLayout(head)
-        hbox.setContentsMargins(24, 14, 24, 14)
+        hbox.setContentsMargins(0, 0, 8, 0)
         hbox.setSpacing(2)
         self.school_lbl = QLabel('')
         self.school_lbl.setObjectName('v2School')
@@ -637,7 +635,7 @@ class MainV2(QWidget):
 
         # 日期时间
         clock = QVBoxLayout()
-        clock.setContentsMargins(10, 18, 10, 10)
+        clock.setContentsMargins(8, 0, 8, 0)
         clock.setSpacing(0)
         self.clock_date = QLabel('')
         self.clock_date.setObjectName('v2ClockDate')
@@ -651,19 +649,16 @@ class MainV2(QWidget):
         box.addLayout(clock)
 
         # 倒计时
-        self._cd_box = QVBoxLayout()
+        self._cd_box = QHBoxLayout()
         self._cd_box.setContentsMargins(12, 10, 12, 10)
-        self._cd_box.setSpacing(26)
+        self._cd_box.setSpacing(8)
         box.addLayout(self._cd_box, 1)
 
-        # 设置
+        # 设置和校徽留在顶部信息区右侧，避免新增独立侧栏。
         self.settings_btn = QPushButton('设  置')
         self.settings_btn.setObjectName('v2Settings')
         self.settings_btn.clicked.connect(self.main.open_settings)
-        sb = QHBoxLayout()
-        sb.setContentsMargins(16, 0, 16, 12)
-        sb.addWidget(self.settings_btn)
-        box.addLayout(sb)
+        box.addWidget(self.settings_btn)
 
         # 校徽（点击弹开始菜单）
         self.logo_lbl = QLabel()
@@ -672,12 +667,11 @@ class MainV2(QWidget):
         self.logo_lbl.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.logo_lbl.mousePressEvent = self._on_logo_clicked
-        lb = QHBoxLayout()
-        lb.setContentsMargins(12, 0, 12, 16)
-        lb.addWidget(self.logo_lbl)
-        box.addLayout(lb)
-
-        grid.addWidget(side, 0, 3, 2, 1)
+        self.logo_lbl.setMaximumWidth(120)
+        self.logo_lbl.setMaximumHeight(54)
+        box.addWidget(self.logo_lbl)
+        self._top_box.insertWidget(0, side)
+        self._side_head = head
 
     # ------------------------------------------------ 刷新 / 设置即时生效
     def apply_theme(self):
@@ -687,7 +681,6 @@ class MainV2(QWidget):
 
         setQss(QSS_DIR + 'v2_main.qss', self)
         _paint_primary_bg(self.schedule_wrap)
-        _paint_primary_bg(self.sidebar)
         self._refresh_sidebar_text()
         self.update()
 
@@ -706,7 +699,6 @@ class MainV2(QWidget):
             self._refresh_progress()
             self._refresh_clock()
             self._refresh_sidebar_text()
-            self._fit_sidebar_width()
             self._refresh_schedule()
             self._refresh_duty()
             self._refresh_apps()
@@ -867,10 +859,11 @@ class MainV2(QWidget):
             return
         self._signature = sig
 
+        app_frame = getattr(self, '_app_frame', None)
         while self._schedule_box.count() > 1:
             item = self._schedule_box.takeAt(0)
             w = item.widget()
-            if w is not None:
+            if w is not None and w is not app_frame:
                 w.deleteLater()
 
         for i, course in enumerate(courses):
@@ -919,6 +912,9 @@ class MainV2(QWidget):
             frame.mouseDoubleClickEvent = (
                 lambda event, slot=i: self._edit_classlist(slot))
             self._schedule_box.insertWidget(self._schedule_box.count() - 1, frame)
+        if app_frame is not None:
+            self._schedule_box.insertWidget(self._schedule_box.count() - 1,
+                                            app_frame)
         _expand_cards(self._schedule_box)
         _fit_scroll_content(self._schedule_box)
 
@@ -1000,7 +996,7 @@ class MainV2(QWidget):
         不能读 _mid/视口宽度：应用网格本身会把内容撑宽，读回来会形成
         “内容越算越宽 → 第三列被裁掉”的循环；窗口宽度是稳定输入。
         """
-        base = round(self.width() * 0.26)     # 与 QGrid 的 26% 列宽一致
+        base = round(self.width() * 0.18)     # 左侧导航栏占比
         return max(160, base - 48)           # 扣掉面板左右边距
 
     def _app_columns(self, names=()) -> int:
@@ -1183,8 +1179,8 @@ class MainV2(QWidget):
     # ---- 校徽
     def _refresh_logo(self, force: bool = False):
         path = school_logo_path()
-        width = max(80, self.sidebar.width() - 24)
-        max_h = max(80, min(220, self.height() // 5))
+        width = 116
+        max_h = 52
         key = (path, width, max_h)
         if not force and key == self._logo_key:
             return

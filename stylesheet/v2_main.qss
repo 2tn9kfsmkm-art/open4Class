@@ -41,6 +41,16 @@ QProgressBar#v2Progress::chunk {
 QWidget#v2Sidebar {
     background: @primary;
 }
+QWidget#v2TopInfo { background: transparent; }
+QWidget#v2TopInfo QLabel { color: @neutral-800; }
+QWidget#v2TopInfo QLabel#v2Class { font-size: @font-h2; }
+QWidget#v2TopInfo QLabel#v2School { font-size: @font-small; color: @neutral-650; }
+QWidget#v2TopInfo QLabel#v2ClockDate,
+QWidget#v2TopInfo QLabel#v2ClockTime,
+QWidget#v2TopInfo QLabel#v2ClockWeek { font-size: @font-body; color: @neutral-800; }
+QWidget#v2TopInfo QLabel#v2CdLabel { font-size: @font-body; color: @neutral-650; }
+QWidget#v2TopInfo QLabel#v2CdValue { font-size: @font-h1; color: @primary; }
+QWidget#v2TopInfo QLabel#v2CdUnit { font-size: @font-body; color: @neutral-650; }
 QWidget#v2Sidebar QLabel {
     color: @white;
 }
@@ -110,6 +120,13 @@ QFrame#v2Panel {
     background: transparent;
     border-bottom: 1px solid @v2-line;
 }
+QFrame#v2AppPanel {
+    background: @v2-paper;
+    border: 1px solid @v2-line;
+    border-radius: 10px;
+}
+QFrame#v2AppPanel QLabel#v2PanelTitle { color: @neutral-900; }
+QFrame#v2AppPanel QLabel#v2PanelSub { color: @neutral-500; }
 QLabel#v2PanelTitle {
     font-size: @font-h2;
     font-weight: bold;

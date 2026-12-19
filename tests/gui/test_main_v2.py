@@ -105,7 +105,7 @@ class TestEditors:
         assert '#FFFFFF' in colors.upper()
         # 侧栏底色必须是「只命中容器」的规则，不能是不带选择器的内联样式
         assert 'QWidget#v2Schedule' in v2.schedule_wrap.styleSheet()
-        assert 'QWidget#v2Sidebar' in v2.sidebar.styleSheet()
+        assert v2.sidebar.objectName() == 'v2TopInfo'
 
     def test_schedule_click_after_model_replacement_uses_new_model(self, v2):
         # 模拟编辑器保存后 chain.play 换了一个新 model
@@ -126,8 +126,7 @@ class TestLiveSettings:
         set_primary('#1F6FEB')
         try:
             v2.apply_theme()
-            # 侧栏底色走 palette（不能给容器设内联 QSS，否则会盖掉子控件样式）
-            assert v2.sidebar.palette().window().color().name().upper() == '#1F6FEB'
+            # 主色用于课表导航，顶部信息区保持浅色背景。
             assert v2.schedule_wrap.palette().window().color().name().upper() == '#1F6FEB'
             assert '#1F6FEB' in v2.styleSheet().upper()
         finally:
@@ -192,11 +191,10 @@ class TestAppGrid:
 
 
 class TestLayoutDetails:
-    def test_sidebar_uses_v1_width_and_centers_text(self, v2):
+    def test_top_info_is_in_header_and_centers_class_text(self, v2):
         v2.refresh()
-        # v1 公式：max(260, 最长文字 + 60)，且宽度不再按 19% 拉宽
-        assert v2.sidebar.minimumWidth() >= 260
-        assert v2.sidebar.minimumWidth() == v2.sidebar.maximumWidth()
+        assert v2.sidebar.objectName() == 'v2TopInfo'
+        assert v2.sidebar.parentWidget() is v2._top_bar
         assert v2.school_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
         assert v2.class_lbl.alignment() & Qt.AlignmentFlag.AlignHCenter
 
