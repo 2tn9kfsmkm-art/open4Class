@@ -10,6 +10,7 @@ QFrame#v2TopBar {
     border-bottom: 1px solid @v2-line;
 }
 QWidget#v2TopContent { background: transparent; }
+QWidget#v2TopLeft, QWidget#v2TopCenter, QWidget#v2TopRight { background: transparent; }
 QLabel#v2ProgressTitle {
     font-size: @font-h1;
     font-weight: bold;

@@ -348,58 +348,81 @@ class MainV2(QWidget):
         cbox.setSpacing(0)
         self._top_content_box = cbox
 
-        info = QHBoxLayout()
-        info.setSpacing(16)
+        # 用网格叠放：左组贴左、右组贴右，中间进度状态相对整条顶栏真正居中
+        info = QGridLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setHorizontalSpacing(0)
+        info.setVerticalSpacing(0)
+        info.setColumnStretch(0, 1)
+        info.setColumnStretch(1, 0)
+        info.setColumnStretch(2, 1)
 
-        # 学校 / 班级
-        cls_box = QVBoxLayout()
-        cls_box.setContentsMargins(0, 0, 0, 0)
-        cls_box.setSpacing(0)
-        self.school_lbl = QLabel('')
+        # 左：只留班级名 + 一行日期 / 时间 / 周几
+        left = QHBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(14)
+        # 学校名保留变量（设置刷新兼容），但顶部不再显示
+        self.school_lbl = QLabel('', content)
         self.school_lbl.setObjectName('v2School')
+        self.school_lbl.hide()
         self.class_lbl = QLabel('')
         self.class_lbl.setObjectName('v2Class')
-        cls_box.addWidget(self.school_lbl)
-        cls_box.addWidget(self.class_lbl)
-        info.addLayout(cls_box)
+        left.addWidget(self.class_lbl)
 
-        # 日期（年份 / 月日两行）
         self.clock_date = QLabel('')
         self.clock_date.setObjectName('v2ClockDate')
-        self.clock_date.setAlignment(Qt.AlignmentFlag.AlignLeft |
-                                      Qt.AlignmentFlag.AlignVCenter)
-        info.addWidget(self.clock_date)
-
-        # 时间 + 星期
-        time_box = QVBoxLayout()
-        time_box.setContentsMargins(0, 0, 0, 0)
-        time_box.setSpacing(0)
+        self.clock_date.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.clock_time = QLabel('')
         self.clock_time.setObjectName('v2ClockTime')
+        self.clock_time.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.clock_week = QLabel('')
         self.clock_week.setObjectName('v2ClockWeek')
-        time_box.addWidget(self.clock_time)
-        time_box.addWidget(self.clock_week)
-        info.addLayout(time_box)
+        self.clock_week.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        left.addWidget(self.clock_date)
+        left.addWidget(self.clock_time)
+        left.addWidget(self.clock_week)
+        left_widget = QWidget()
+        left_widget.setObjectName('v2TopLeft')
+        left_widget.setLayout(left)
+        info.addWidget(left_widget, 0, 0,
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
-        # 课程状态（与上面信息同一行）
+        # 中：进度条相关的当前课程状态、时间段、下一节居中
+        center = QHBoxLayout()
+        center.setContentsMargins(0, 0, 0, 0)
+        center.setSpacing(10)
         self.progress_title = QLabel('课表')
         self.progress_title.setObjectName('v2ProgressTitle')
         self.progress_time = QLabel('')
         self.progress_time.setObjectName('v2ProgressTime')
         self.next_pill = QLabel('')
         self.next_pill.setObjectName('v2NextPill')
-        info.addWidget(self.progress_title)
-        info.addWidget(self.progress_time)
-        info.addWidget(self.next_pill)
+        center.addWidget(self.progress_title)
+        center.addWidget(self.progress_time)
+        center.addWidget(self.next_pill)
+        center_widget = QWidget()
+        center_widget.setObjectName('v2TopCenter')
+        center_widget.setLayout(center)
+        self._top_info_grid = info
+        self._top_center_widget = center_widget
+        self._top_center_overlay = True
+        info.addWidget(center_widget, 0, 0, 1, 3,
+                       Qt.AlignmentFlag.AlignCenter)
 
-        info.addStretch(1)
-
-        # 倒计时（也在此行右侧）
+        # 右：倒计时
         self._cd_box = QHBoxLayout()
         self._cd_box.setContentsMargins(0, 0, 0, 0)
         self._cd_box.setSpacing(20)
-        info.addLayout(self._cd_box)
+        right = QHBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.addStretch(1)
+        right.addLayout(self._cd_box)
+        right_widget = QWidget()
+        right_widget.setObjectName('v2TopRight')
+        right_widget.setLayout(right)
+        info.addWidget(right_widget, 0, 2,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
         cbox.addLayout(info)
         box.addWidget(content)
 
@@ -435,11 +458,9 @@ class MainV2(QWidget):
         # 顶栏高度按真实字体计算：信息行 + 课程状态行 + 进度条。
         self.progress.setFixedHeight(max(8, self._px(12)))
         info_h = max(
-            self.school_lbl.sizeHint().height()
-            + self.class_lbl.sizeHint().height(),
+            self.class_lbl.sizeHint().height(),
             self.clock_date.sizeHint().height(),
-            self.clock_time.sizeHint().height()
-            + self.clock_week.sizeHint().height(),
+            self.clock_time.sizeHint().height(),
             self.progress_title.sizeHint().height(),
             self._cd_box.sizeHint().height(),
         )
@@ -452,9 +473,26 @@ class MainV2(QWidget):
         )
         self._top_bar.setFixedHeight(top_h)
         self._schedule_head.setFixedHeight(self._px(44))
+        # 宽屏时进度状态相对整条顶栏居中（叠在左右信息之间）；
+        # 窄屏时退回普通三列，避免和左侧日期时间重叠。
+        overlay = width >= 1300
+        if overlay != getattr(self, '_top_center_overlay', None):
+            self._top_info_grid.removeWidget(self._top_center_widget)
+            if overlay:
+                self._top_info_grid.addWidget(
+                    self._top_center_widget, 0, 0, 1, 3,
+                    Qt.AlignmentFlag.AlignCenter)
+            else:
+                self._top_info_grid.addWidget(
+                    self._top_center_widget, 0, 1, 1, 1,
+                    Qt.AlignmentFlag.AlignCenter)
+            self._top_center_overlay = overlay
+            self._top_info_grid.setHorizontalSpacing(0 if overlay else 8)
+
         # 一行放不下时按宽度隐藏次要信息，而不是换行
         self.next_pill.setVisible(width >= 1500)
         self.progress_time.setVisible(width >= 1100)
+        self.clock_week.setVisible(width >= 1100)
         for index in range(self._cd_box.count()):
             widget = self._cd_box.itemAt(index).widget()
             if widget is not None:
@@ -816,9 +854,9 @@ class MainV2(QWidget):
     def _refresh_clock(self):
         now = datetime.now()
         week = '一二三四五六日'[now.weekday()]
-        # 与 v1 侧栏一致：年份单独一行，月份日期一行
+        # 顶部与时间、周几同一行
         self.clock_date.setText(
-            f'{now.year}年\n{now.month:02d}月{now.day:02d}日')
+            f'{now.year}年{now.month:02d}月{now.day:02d}日')
         self.clock_time.setText(now.strftime('%H:%M:%S'))
         self.clock_week.setText(f'周{week}')
 
@@ -887,8 +925,11 @@ class MainV2(QWidget):
 
             idx = QLabel(f'第 {i + 1} 节')
             idx.setObjectName('v2PeriodIdx')
+            idx.setFixedWidth(self._px(78))
+            idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
             name = QLabel(course)
             name.setObjectName('v2PeriodName')
+            name.setAlignment(Qt.AlignmentFlag.AlignCenter)
             name.setSizePolicy(QSizePolicy.Policy.Expanding,
                                QSizePolicy.Policy.Preferred)
             slot_time = ''
@@ -899,10 +940,9 @@ class MainV2(QWidget):
                     slot_time = str(raw[0])
             timing = QLabel(slot_time)
             timing.setObjectName('v2PeriodTime')
-            timing.setFixedWidth(self._px(54))
+            timing.setFixedWidth(self._px(64))
             timing.setVisible(self.width() >= 1280)
-            timing.setAlignment(Qt.AlignmentFlag.AlignRight |
-                                Qt.AlignmentFlag.AlignVCenter)
+            timing.setAlignment(Qt.AlignmentFlag.AlignCenter)
             text_color = current_text if is_current else '#FFFFFF'
             sub_color = current_text if is_current else 'rgba(255, 255, 255, 184)'
             for lbl, color in ((idx, sub_color), (name, text_color),

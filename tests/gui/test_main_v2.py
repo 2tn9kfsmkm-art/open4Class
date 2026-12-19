@@ -200,6 +200,9 @@ class TestLayoutDetails:
             assert v2._top_bar.isAncestorOf(label)
         # 进度条上方只有一行（不再有单独的第二行课程状态）
         assert v2._top_content_box.count() == 1
+        # 左侧只留班级名，学校名隐藏
+        assert not v2.school_lbl.isVisible()
+        assert v2.class_lbl.isVisible()
         # 应用回到中左栏：值日下面、随机点名上面
         assert v2._mid.isAncestorOf(v2._app_frame)
         assert v2._mid_box.indexOf(v2._app_frame) == 1
@@ -237,6 +240,23 @@ class TestLayoutDetails:
         assert len(cards) == 12
         scroll = v2.findChild(QScrollArea, 'v2ScheduleScroll')
         assert v2._schedule_box.sizeHint().height() <= scroll.viewport().height()
+
+    def test_schedule_labels_are_centered(self, v2):
+        card = v2._schedule_box.itemAt(0).widget()
+        by_name = {lbl.objectName(): lbl for lbl in card.findChildren(QLabel)}
+        for name in ('v2PeriodIdx', 'v2PeriodName', 'v2PeriodTime'):
+            assert by_name[name].alignment() & Qt.AlignmentFlag.AlignHCenter
+
+    def test_progress_status_is_centered_at_wide_width(self, v2, qtbot):
+        v2.setGeometry(0, 0, 1920, 1080)
+        v2._responsive_key = None
+        v2._apply_responsive_metrics()
+        v2.refresh()
+        qtbot.wait(20)
+        center = v2.findChild(QWidget, 'v2TopCenter')
+        assert v2._top_center_overlay is True
+        assert abs(center.mapTo(v2, center.rect().center()).x()
+                   - v2.width() // 2) <= 2
 
     def test_message_add_button_opens_editor(self, v2):
         v2.msg_add_btn.click()
@@ -393,10 +413,12 @@ class TestProgressBar:
         assert '早读前' in v2.progress_title.text()
         assert '08:00' in v2.next_pill.text()
 
-    def test_date_is_two_lines(self, v2, monkeypatch):
+    def test_date_time_week_share_one_line(self, v2, monkeypatch):
         self._freeze_time(monkeypatch, 12, 30)
         v2._refresh_clock()
-        assert v2.clock_date.text() == '2026年\n12月08日'
+        assert v2.clock_date.text() == '2026年12月08日'
+        assert '\n' not in v2.clock_date.text()
+        assert v2.clock_week.text() == '周二'
 
 
 class TestSettingsLiveRefresh:
