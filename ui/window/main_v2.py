@@ -496,7 +496,7 @@ class MainV2(QWidget):
         for index in range(self._cd_box.count()):
             widget = self._cd_box.itemAt(index).widget()
             if widget is not None:
-                widget.setVisible(index == 0 or width >= 1200)
+                widget.setVisible(width >= 1100 and (index == 0 or width >= 1200))
         for label in self._app_frame.findChildren(QLabel, 'v2PanelSub'):
             label.setVisible(width >= 1200)
         for label in self.findChildren(QLabel, 'v2PeriodTime'):
@@ -578,6 +578,7 @@ class MainV2(QWidget):
         self._schedule_box.setSizeConstraint(
             QLayout.SizeConstraint.SetMinAndMaxSize)
         self._schedule_box.addStretch(1)
+        self._schedule_box.insertStretch(0, 1)   # 上下弹簧：课表整体竖直居中
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
         _transparent_scroll(scroll)
@@ -892,11 +893,13 @@ class MainV2(QWidget):
             return
         self._signature = sig
 
-        while self._schedule_box.count() > 1:
+        while self._schedule_box.count():
             item = self._schedule_box.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
+        self._schedule_box.addStretch(1)
+        self._schedule_box.insertStretch(0, 1)
 
         for i, course in enumerate(courses):
             if not course:
@@ -925,11 +928,8 @@ class MainV2(QWidget):
 
             idx = QLabel(f'第 {i + 1} 节')
             idx.setObjectName('v2PeriodIdx')
-            idx.setFixedWidth(self._px(78))
-            idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
             name = QLabel(course)
             name.setObjectName('v2PeriodName')
-            name.setAlignment(Qt.AlignmentFlag.AlignCenter)
             name.setSizePolicy(QSizePolicy.Policy.Expanding,
                                QSizePolicy.Policy.Preferred)
             slot_time = ''
@@ -940,9 +940,10 @@ class MainV2(QWidget):
                     slot_time = str(raw[0])
             timing = QLabel(slot_time)
             timing.setObjectName('v2PeriodTime')
-            timing.setFixedWidth(self._px(64))
+            timing.setFixedWidth(self._px(54))
             timing.setVisible(self.width() >= 1280)
-            timing.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            timing.setAlignment(Qt.AlignmentFlag.AlignRight |
+                                Qt.AlignmentFlag.AlignVCenter)
             text_color = current_text if is_current else '#FFFFFF'
             sub_color = current_text if is_current else 'rgba(255, 255, 255, 184)'
             for lbl, color in ((idx, sub_color), (name, text_color),

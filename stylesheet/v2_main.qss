@@ -52,8 +52,8 @@ QLabel#v2Class {
     background: transparent;
 }
 QLabel#v2ClockDate {
-    font-size: @font-body;
-    color: @neutral-650;
+    font-size: @font-h2;
+    color: @neutral-800;
     background: transparent;
 }
 QLabel#v2ClockTime {

@@ -13,7 +13,9 @@ import pytest
 from pandas import DataFrame
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel, QTableView, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QLabel, QScrollArea, QTableView, QToolButton, QWidget,
+)
 
 from tools.PandasQModel import PandasQItemModel
 from ui.window.main_v2 import MainV2
@@ -79,9 +81,15 @@ def v2(qtbot):
     widget.close()
 
 
+def _schedule_cards(v2):
+    return [w for w in (v2._schedule_box.itemAt(i).widget()
+                        for i in range(v2._schedule_box.count()))
+            if w is not None and w.objectName() == 'v2Period']
+
+
 class TestEditors:
     def test_schedule_double_click_opens_with_index(self, v2):
-        card = v2._schedule_box.itemAt(0).widget()
+        card = _schedule_cards(v2)[0]
         assert card is not None
         card.mouseDoubleClickEvent(None)          # 第一张 = 语文
         assert v2.main.opened[-1] == ('classlist', '语文')
@@ -94,7 +102,7 @@ class TestEditors:
 
     def test_schedule_card_has_contrast(self, v2):
         """回归：容器内联样式曾把卡片/文字打回默认色，白字白底看不见。"""
-        card = v2._schedule_box.itemAt(0).widget()
+        card = _schedule_cards(v2)[0]
         assert 'background' in card.styleSheet()
         labels = card.findChildren(QLabel)
         assert labels
@@ -114,7 +122,7 @@ class TestEditors:
         v2.main.classlist_tv.setModel(new_model)
         v2._signature = None
         v2.refresh()
-        card = v2._schedule_box.itemAt(0).widget()
+        card = _schedule_cards(v2)[0]
         card.mouseDoubleClickEvent(None)
         assert v2.main.opened[-1] == ('classlist', '物理')
 
@@ -241,11 +249,27 @@ class TestLayoutDetails:
         scroll = v2.findChild(QScrollArea, 'v2ScheduleScroll')
         assert v2._schedule_box.sizeHint().height() <= scroll.viewport().height()
 
-    def test_schedule_labels_are_centered(self, v2):
-        card = v2._schedule_box.itemAt(0).widget()
+    def test_schedule_block_is_vertically_centered(self, v2, qtbot):
+        # 课表是“整块竖直居中”，不是逐个标签水平居中
+        card = _schedule_cards(v2)[0]
         by_name = {lbl.objectName(): lbl for lbl in card.findChildren(QLabel)}
-        for name in ('v2PeriodIdx', 'v2PeriodName', 'v2PeriodTime'):
-            assert by_name[name].alignment() & Qt.AlignmentFlag.AlignHCenter
+        assert not (by_name['v2PeriodName'].alignment()
+                    & Qt.AlignmentFlag.AlignHCenter)
+        # 首尾都是弹簧，中间才是卡片
+        assert v2._schedule_box.itemAt(0).spacerItem() is not None
+        assert v2._schedule_box.itemAt(
+            v2._schedule_box.count() - 1).spacerItem() is not None
+        qtbot.wait(20)
+        scroll = v2.findChild(QScrollArea, 'v2ScheduleScroll')
+        inner = scroll.widget()
+        cards = [w for w in (v2._schedule_box.itemAt(i).widget()
+                             for i in range(v2._schedule_box.count()))
+                 if w is not None and w.objectName() == 'v2Period']
+        top_gap = cards[0].mapTo(inner, QPoint(0, 0)).y()
+        last = cards[-1]
+        bottom_gap = inner.height() - (
+            last.mapTo(inner, QPoint(0, 0)).y() + last.height())
+        assert abs(top_gap - bottom_gap) <= 4
 
     def test_progress_status_is_centered_at_wide_width(self, v2, qtbot):
         v2.setGeometry(0, 0, 1920, 1080)
@@ -520,7 +544,7 @@ class TestResponsive:
         assert v2.sidebar.width() > 0
         assert v2._mid.width() > 0
         # 课表卡片不超出滚动区宽度
-        card = v2._schedule_box.itemAt(0).widget()
+        card = _schedule_cards(v2)[0]
         assert card.width() <= v2._schedule_box.geometry().width() + 2
 
     def test_app_grid_columns_change_with_width(self, v2):
