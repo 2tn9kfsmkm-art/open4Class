@@ -198,6 +198,12 @@ class TestLayoutDetails:
         for label in (v2.school_lbl, v2.class_lbl, v2.clock_date,
                       v2.clock_time, v2._cd_box.itemAt(0).widget()):
             assert v2._top_bar.isAncestorOf(label)
+        # 进度条上方只有一行（不再有单独的第二行课程状态）
+        assert v2._top_content_box.count() == 1
+        # 应用回到中左栏：值日下面、随机点名上面
+        assert v2._mid.isAncestorOf(v2._app_frame)
+        assert v2._mid_box.indexOf(v2._app_frame) == 1
+        assert not v2.sidebar.isAncestorOf(v2._app_frame)
         # 右栏已取消， sidebar 现在指左侧红色导航栏
         assert v2.sidebar is v2.schedule_wrap
         assert v2.sidebar.objectName() == 'v2Schedule'

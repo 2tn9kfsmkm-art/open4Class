@@ -120,15 +120,12 @@ QFrame#v2Panel {
     border-bottom: 1px solid @v2-line;
 }
 QFrame#v2AppPanel {
-    background: transparent;
-    border: none;
-    border-top: 1px solid rgba(255, 255, 255, 51);
-    border-radius: 0;
+    background: @white;
+    border: 1px solid @v2-line;
+    border-radius: 10px;
 }
-QWidget#v2Schedule QFrame#v2AppPanel QLabel#v2PanelTitle { color: @white; }
-QWidget#v2Schedule QFrame#v2AppPanel QLabel#v2PanelSub {
-    color: rgba(255, 255, 255, 184);
-}
+QFrame#v2AppPanel QLabel#v2PanelTitle { color: @neutral-900; }
+QFrame#v2AppPanel QLabel#v2PanelSub { color: @neutral-500; }
 QLabel#v2PanelTitle {
     font-size: @font-h2;
     font-weight: bold;
@@ -160,11 +157,11 @@ QLabel#v2DutyNames { font-size: @font-h2; font-weight: bold; color: @neutral-900
 QToolButton#v2App {
     background: transparent;
     border: none;
-    color: @white;
+    color: @neutral-650;
     font-size: @font-body;
     padding: 4px 2px;
 }
-QToolButton#v2App:hover { background: rgba(255, 255, 255, 31); border-radius: 8px; }
+QToolButton#v2App:hover { background: @v2-chip; border-radius: 8px; }
 
 QFrame#v2RandomRow {
     background: transparent;
