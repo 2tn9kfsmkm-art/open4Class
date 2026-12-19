@@ -1,5 +1,5 @@
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QMessageBox, QHeaderView,
-                             QTableView)
+                             QSizePolicy, QTableView)
 from PySide6.QtCore import Qt, QDate, QModelIndex
 from PySide6.QtGui import QDropEvent
 from pandas import DataFrame, read_csv, concat
@@ -12,6 +12,9 @@ from ui.component.dropable_table import *
 
 
 WN_ONDUTY_TITLE = '调整值日生'
+
+# Qt 的 QWIDGETSIZE_MAX：取消 setFixedSize 的最大尺寸限制时用
+_GROW_MAX = 16777215
 
 
 class TableEditor(QDialog, wn_Onduty):
@@ -26,7 +29,8 @@ class TableEditor(QDialog, wn_Onduty):
         show_size='5x5',
         col_min_width=None,
         row_ops=False,
-        on_save=None):  
+        on_save=None,
+        side_widget=None):
 
         super().__init__()
         self.setupUi(self)
@@ -42,6 +46,12 @@ class TableEditor(QDialog, wn_Onduty):
         self.savepath = savepath
         self.col_min_width = col_min_width
         self.on_save = on_save
+
+        # 可选的左侧面板（课表窗口用它放「临时作息」）。
+        # 默认 None：值日/其他使用方的窗口布局保持原样。
+        self.side_widget = side_widget
+        if side_widget is not None:
+            self._install_side_widget(side_widget)
 
         if isinstance(data, DataFrame):
             self.data = PandasQItemModel(data=data)
@@ -86,6 +96,9 @@ class TableEditor(QDialog, wn_Onduty):
                     self.Onduty_tableView.setColumnWidth(c, self.col_min_width)
             self.Onduty_tableView._apply_fixed_size(self.row_show, self.col_show)
 
+        # 有左侧面板时，表格列要吸收整窗多出来的宽高（见 helper 注释）
+        self._allow_table_growth()
+
         self.Onduty_tableView.setupSelection(
             title_selections=self.model_Table.getHeader(),
             content_selections=filter)
@@ -128,6 +141,58 @@ class TableEditor(QDialog, wn_Onduty):
             self.more_pb.setVisible(False)
             self.delete_pb.setVisible(False)
 
+        # 左侧面板与表格行数对齐（调用方通常已经对齐，这里兜底）
+        self._sync_side_widget_rows()
+
+    def _install_side_widget(self, side_widget):
+        """把可选面板插到表格左边，右侧按钮列整体右移一列。
+
+        Ui 文件里表格在 (0, 0)、按钮在 (0..5, 1)；这里把表格挪到第 1 列、
+        按钮挪到第 2 列，再把面板放进第 0 列（纵向和表格一样高）。
+        """
+        grid = self.gridLayout
+        grid.removeWidget(self.Onduty_tableView)
+        grid.addWidget(self.Onduty_tableView, 0, 1, 6, 1)
+
+        buttons = (self.history_pb, self.save_pb, self.cancel_pb,
+                   self.more_pb, self.fill_pb, self.delete_pb)
+        for row, button in enumerate(buttons):
+            grid.removeWidget(button)
+            grid.addWidget(button, row, 2, 1, 1)
+
+        grid.addWidget(side_widget, 0, 0, 6, 1)
+        grid.setColumnStretch(0, 0)      # 面板按自身大小
+        grid.setColumnStretch(1, 1)      # 表格占剩余宽度
+
+    def _sync_side_widget_rows(self):
+        """课表增删行后，让左侧面板的行数跟着变（没有面板时什么也不做）。"""
+        side = getattr(self, 'side_widget', None)
+        if side is None:
+            return
+        setter = getattr(side, 'set_row_count', None)
+        if setter is None:
+            return
+        # rowCount() 含 extraHeader 的那一行，面板只关心真实数据行数
+        setter(self.model_Table._df.shape[0])
+
+    def _allow_table_growth(self):
+        """有左侧面板时取消表格的固定尺寸，让表格吸收整窗多出来的空间。
+
+        原来 ``resize_to_lines`` / ``_apply_fixed_size`` 用 ``setFixedSize``
+        把表格钉死在"内容大小"。侧栏一旦可扩展，用户拉大窗口时多出来的
+        宽度会全被侧栏吃掉（表格保持 129 宽、时间控件被挤到只显示小时）。
+        这里保留内容尺寸作为**最小**尺寸，放开最大尺寸并设为 Expanding，
+        多出来的宽高就落在表格所在的列上。
+        """
+        if self.side_widget is None:
+            return
+        table = self.Onduty_tableView
+        content = table.size()      # 刚由 setFixedSize 算好的固定尺寸
+        table.setMinimumSize(content)
+        table.setMaximumSize(_GROW_MAX, _GROW_MAX)
+        table.setSizePolicy(QSizePolicy.Policy.Expanding,
+                            QSizePolicy.Policy.Expanding)
+
     def setAcceptSimple(self, _accept: bool):
         self.acceptSimple = _accept
 
@@ -148,6 +213,7 @@ class TableEditor(QDialog, wn_Onduty):
         self.is_saved = False
         self.setWindowTitle(self.title)
         self._refresh_fixed_size()
+        self._sync_side_widget_rows()
 
     def _delete_last_row(self):
         """删除最后一行（至少保留一行）。"""
@@ -162,6 +228,7 @@ class TableEditor(QDialog, wn_Onduty):
         self.is_saved = False
         self.setWindowTitle(self.title)
         self._refresh_fixed_size()
+        self._sync_side_widget_rows()
 
     def _refresh_fixed_size(self):
         """行数变化后重新计算窗口大小，避免新行被裁掉。"""
@@ -172,6 +239,9 @@ class TableEditor(QDialog, wn_Onduty):
         cols = tv.model().columnCount()
         if rows > 0 and cols > 0:
             tv._apply_fixed_size(rows, cols)
+        # 有侧栏时同样要放开固定尺寸，否则加/删行后又变回"侧栏抢宽度"
+        self._allow_table_growth()
+
     def on_finish(self):
         """完成：保存并关闭。"""
         try:

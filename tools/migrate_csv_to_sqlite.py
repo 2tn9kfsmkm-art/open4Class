@@ -96,7 +96,7 @@ def read_csv_dir(csv_dir: str) -> dict:
             except ValueError:
                 continue
             for slot, cell in enumerate(df[col].tolist()):
-                if slot >= 5 or cell is None or pd.isna(cell):
+                if cell is None or pd.isna(cell):
                     continue
                 student, job = _split_cell(cell, names=result['students'])
                 if student:
@@ -145,7 +145,7 @@ def _print_stats(data: dict) -> None:
     print(f"  [1/6] 名单 → students：{len(data['students'])} 行")
     print(f"  [2/6] 课程单 → courses：{len(data['courses'])} 行")
     print(f"  [3/6] 课表 → classlist_template：{len(data['template'])} 个单元格")
-    print(f"  [4/6] 未来值日 → onduty：{days} 天 × 最多 5 行 = {len(data['onduty'])} 行")
+    print(f"  [4/6] 未来值日 → onduty：{days} 天，共 {len(data['onduty'])} 行")
     print(f"  [5/6] 应用路径 → apps：{len(data['apps'])} 行")
     print(f"  [6/6] settings/data.json → kv：{len(data['kv'])} 行")
 

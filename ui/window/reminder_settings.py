@@ -68,10 +68,13 @@ class ReminderEditor(QDialog):
         self.kind_cb.currentIndexChanged.connect(self._on_kind_changed)
         form.addRow('触发方式：', self.kind_cb)
 
+        # 上课前 / 下课后共用同一组控件：以前建了两个页面，属性被第二次
+        # 创建覆盖，用户改的是可见页面、保存读的却是隐藏页面（N 永远是 0）。
         self.params = QStackedWidget()
-        self.params.addWidget(self._build_period_page())
-        self.params.addWidget(self._build_period_page())
-        self.params.addWidget(self._build_clock_page())
+        self.period_page = self._build_period_page()
+        self.clock_page = self._build_clock_page()
+        self.params.addWidget(self.period_page)
+        self.params.addWidget(self.clock_page)
         form.addRow('', self.params)
 
         self.mode_cb = QComboBox()
@@ -216,8 +219,10 @@ class ReminderEditor(QDialog):
         self._on_all_periods(self.all_periods_cb.isChecked())
 
     def _on_kind_changed(self):
-        index = self.kind_cb.currentIndex()
-        self.params.setCurrentIndex(index)
+        # combo 的 0/1 是上课前/下课后，共用 period_page；2 才是自定义时刻
+        clock = self.kind_cb.currentIndex() == 2
+        self.params.setCurrentWidget(
+            self.clock_page if clock else self.period_page)
 
     def _on_all_periods(self, all_checked):
         for cb in self.period_cbs:

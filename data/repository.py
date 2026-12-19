@@ -67,6 +67,23 @@ class Repository(ABC):
     def replace_lesson_times(self, mapping: dict[int, list[tuple[str, str]]]) -> None:
         """整体替换作息表。"""
 
+    @abstractmethod
+    def get_lesson_time_overrides(self, d: date) -> list[tuple[str, str]]:
+        """某一天的临时作息 ``[(start, end), ...]``；没有覆盖时返回空列表。"""
+
+    @abstractmethod
+    def save_lesson_time_overrides(self, d: date,
+                                   slots: list[tuple[str, str]]) -> None:
+        """重写某一天的临时作息；传空列表即删除覆盖，其他日期不受影响。"""
+
+    @abstractmethod
+    def delete_lesson_time_overrides(self, d: date) -> None:
+        """删除某一天的临时作息覆盖。"""
+
+    @abstractmethod
+    def has_lesson_time_override(self, d: date) -> bool:
+        """某一天是否存在临时作息覆盖。"""
+
     # ---------------- 值日 ----------------
     @abstractmethod
     def list_onduty(self) -> list[OndutyEntry]:
@@ -75,6 +92,10 @@ class Repository(ABC):
     @abstractmethod
     def replace_onduty(self, entries: list[OndutyEntry]) -> None:
         """整体替换值日表。"""
+
+    @abstractmethod
+    def replace_onduty_for_date(self, d: date, entries: list[OndutyEntry]) -> None:
+        """只替换某一天的值日记录，其他日期保持不动。"""
 
     @abstractmethod
     def get_onduty_for_date(self, d: date) -> list[OndutyEntry]:

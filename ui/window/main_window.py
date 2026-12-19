@@ -14,9 +14,7 @@ from PySide6.QtGui import QPixmap, QIcon
 from numpy import where
 
 from windows.wn_Main import Ui_MainWindow as wn_Main
-from ui.component.dropable_table import (
-    ClickToClearFilter, QDateEditDelegate, OndutyContentDelegate,
-)
+from ui.component.dropable_table import ClickToClearFilter
 
 from ui.window.add_app_dialog import AddApp, LoadApp
 import bootstrap
@@ -25,6 +23,8 @@ from ui.component.nonmodal import SingleDialogMixin
 from ui.window.message_editor import wn_Message
 from ui.window.setup_wizard import SetupWizard
 from ui.window.table_editor import TableEditor
+from ui.component.temp_schedule_editor import TempScheduleEditor
+from ui.window.today_onduty_editor import TodayOndutyEditor
 from ui.component.tray import TrayIcon
 from ui.tokens import COLORS
 from services.diag import log
@@ -42,7 +42,7 @@ from core.reminder import KIND_CLOCK, REPEAT_ONCE
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, save_user_settings, get_onduty_jobs, school_logo_path
+from config import load_user_settings, save_user_settings, school_logo_path
 from data.store import shared_store
 
 
@@ -53,23 +53,81 @@ def ensure_data_json():
             json.dump({'last_login': datetime.today().strftime('%Y%m%d')}, f)
 
 
-def _save_today_classlist(df):
+def _save_today_classlist(df, day=None):
     """把"今日课表"的编辑结果写成当天的临时课表（覆盖周模板）。"""
     try:
         if df.shape[1] == 0:
             return
         courses = [str(v) for v in df.iloc[:, 0].tolist()]
-        shared_store().save_classlist_override(today.date(), courses)
+        shared_store().save_classlist_override(day or today.date(), courses)
     except Exception as e:                      # noqa: BLE001
         print(f'[classlist] 保存临时课表失败: {e!r}')
 
 
-def _save_onduty_from_editor(df):
-    """值日编辑器保存后把结果写回当前存储（SQLite 模式必需，CSV 模式重复写一次无妨）。"""
+def save_today_classlist_and_times(df, side, day=None):
+    """保存今日课表 + 当天临时作息（面板值等于原作息时删掉当天覆盖）。
+
+    先 ``side.collect()`` 校验时间：填错（结束不晚于开始）直接抛
+    ``ValueError``，课表和作息都不落库，由 TableEditor 弹「保存失败」。
+    抽成模块级函数是为了能用 tmp 库直接测，不用构造整个 Main 窗口。
+    """
+    day = day or today.date()
+    slots = side.collect()
+    _save_today_classlist(df, day)
+    store = shared_store()
+    if side.matches_original():
+        store.delete_lesson_time_overrides(day)
+    else:
+        store.save_lesson_time_overrides(day, slots)
+
+
+def weekly_times_for_today(day=None):
+    """今天"按星期几"的原作息（周模板）：数据库周模板 > settings 旧配置。
+
+    **不含**当天的临时作息覆盖：「恢复原作息」和保存时判断"面板值是否
+    等于原作息"都以这份为基准。悬浮窗/提醒要的是"今天生效值"，用
+    :func:`lesson_times_for_today`。
+    """
+    from core.schedule import times_for_weekday
+    from config import get_today_weekday
+
+    day = day or datetime.now().date()
+    weekday = get_today_weekday() or day.isoweekday()
     try:
-        shared_store().save_onduty(df)
+        raw = shared_store().load_lesson_times()
+        if raw:
+            return times_for_weekday(raw, weekday)
     except Exception as e:                      # noqa: BLE001
-        print(f'[onduty] 同步到存储失败: {e!r}')
+        print(f'[schedule] 读取周模板作息失败: {e!r}')
+    return times_for_weekday(
+        load_user_settings().get('lesson_times'), weekday)
+
+
+def lesson_times_for_today(day=None):
+    """今天生效的作息：当天临时作息 > 今天的周模板。
+
+    只影响「今天」：临时作息按日期存在 ``lesson_time_overrides`` 里，
+    明天（不同日期）自然回退到周模板。抽成模块级函数是为了能脱离 Main
+    单独测试（不用构造整个窗口）。
+    """
+    day = day or datetime.now().date()
+    try:
+        override = shared_store().load_lesson_time_overrides(day)
+        if override:
+            return list(override)
+    except Exception as e:                      # noqa: BLE001
+        print(f'[schedule] 读取当天临时作息失败: {e!r}')
+    return weekly_times_for_today(day)
+
+
+def _save_today_onduty(df):
+    """今日值日窗口保存：只替换当天记录，未来日期一格都不动。
+
+    这里**不能**吞异常：``TableEditor.on_finish`` 靠 ``on_save`` 抛错来
+    提示「保存失败」并保持窗口打开。早先的 try/except 只打印日志，窗口
+    照样 accept，用户以为已保存，关窗后当天改动全部丢失。
+    """
+    shared_store().save_onduty_for_date(today.date(), df)
 
 
 class Main(wn_Main, SingleDialogMixin, QMainWindow):
@@ -89,6 +147,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 样式
         setQss(QSS_DIR + 'title.qss', self.title_l)
         setQss(QSS_DIR + 'tableview.qss', self.onduty_tv)
+        self.onduty_tv.setToolTip('双击调整今日值日')
         # 课表行数多（10~12 行），单元格上下内边距比其他表格再收一点，
         # 免得出现纵向滚动条
         setQss(QSS_DIR + 'tableview.qss', self.classlist_tv,
@@ -192,28 +251,60 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
     # ---------- 自动更新 ----------
     def _start_auto_update_check(self):
-        """开机自动检查更新：仅安装版、每天最多一次、失败静默。"""
+        """开机自动检查更新：打包版每天最多一次、失败静默。
+
+        门槛用 ``auto_check_allowed()`` 而不是 ``is_installed_build()``：
+        旧安装器的标记/注册表可能缺失，安装版会被误判成便携版；若拿安装版
+        判定当门槛，这些用户就永远收不到更新。是否自动安装仍由更新窗口
+        里的 ``can_auto_install`` 决定。
+        """
         try:
             from services import updater
-            if not updater.is_installed_build():
+            # 先消费上次更新的安装结果（版本校验），再写本进程启动环境头
+            updater.consume_install_result()
+            updater.log_session_start()
+            status = updater.log_installation_status()
+            if not updater.auto_check_allowed():
+                updater.log_update(
+                    'check', f'跳过自动检查：{updater.auto_check_skip_reason()}')
                 return
             cfg = load_user_settings()
             if not cfg.get('auto_check_update', True):
+                updater.log_update('check', '跳过自动检查：用户关闭了自动检查')
                 return
             if not updater.should_check(cfg.get('last_update_check', '')):
                 return
+            updater.log_update(
+                'check',
+                f'自动检查更新（installed={status.get("installed")} '
+                f'method={status.get("method")}，'
+                f'当前版本 {updater.current_version()}）')
 
             from ui.window.update_dialog import UpdateChecker
             checker = UpdateChecker(self)
             checker.found.connect(self._on_update_found)
-            checker.failed.connect(
-                lambda _msg: QTimer.singleShot(
-                    0, lambda: setattr(self, '_update_checker', None)))
+            checker.failed.connect(self._on_auto_update_failed)
             self._update_checker = checker
             checker.start()
         except Exception as e:                  # noqa: BLE001
             print(f'[update] 自动检查失败: {e!r}')
             self._update_checker = None
+            try:
+                import traceback
+                from services import updater as updater_mod
+                updater_mod.log_update(
+                    'error', f'自动检查异常: {e!r}\n{traceback.format_exc()}')
+            except Exception:                   # noqa: BLE001
+                pass
+
+    def _on_auto_update_failed(self, message):
+        """自动检查失败：写日志，然后清掉 checker 引用（不打扰用户）。"""
+        try:
+            from services import updater
+            updater.log_update('check-failed', str(message))
+        except Exception:                       # noqa: BLE001
+            pass
+        QTimer.singleShot(0, lambda: setattr(self, '_update_checker', None))
 
     def _on_update_found(self, release, current):
         from core.release import is_newer
@@ -230,7 +321,8 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if load_user_settings().get('skipped_version') == version:
             return                            # 这个版本用户已经点过「稍后」
 
-        dialog = UpdateDialog(release, current, self, can_auto_install=True)
+        dialog = UpdateDialog(release, current, self,
+                              can_auto_install=updater.is_installed_build())
         if dialog.exec() != dialog.Accepted:
             self._remember_update_check(skipped_version=version)
 
@@ -273,25 +365,25 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if mini is None:
             return
         if getattr(mini.chip, '_dragging', False) or mini.is_holding():
-            return
+            return self._refresh_reminder_placement()
 
         if self.isMinimized():
             if not mini.is_visible():
                 self._remember_window_state()
                 log('poll', 'minimized -> show_all')
                 mini.show_all()
-            return
+            return self._refresh_reminder_placement()
 
         active = QApplication.activeWindow()
         if active is self:
             if mini.is_visible():
                 mini.hide_all()
-            return
+            return self._refresh_reminder_placement()
         if active is mini.bar or active is mini.chip:
             # 用户正在操作悬浮层本身，别收
             if not mini.is_visible():
                 mini.show_all()
-            return
+            return self._refresh_reminder_placement()
 
         # 已经显示的情况下，只要不是回到主窗口就一直留着：
         # 前面开个小窗口、点开始菜单都不该把它弄没。
@@ -299,22 +391,12 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 and foreground_covers_screen():
             self._remember_window_state()
             mini.show_all()
+        self._refresh_reminder_placement()
 
     # ---------- 悬浮窗数据 ----------
     def _today_lesson_times(self):
-        """优先用数据库里的作息（按星期），没有再退回 settings 里的旧配置。"""
-        from core.schedule import times_for_weekday
-        from config import get_today_weekday
-
-        weekday = get_today_weekday() or datetime.now().isoweekday()
-        try:
-            raw = shared_store().load_lesson_times()
-            if raw:
-                return times_for_weekday(raw, weekday)
-        except Exception:                       # noqa: BLE001
-            pass
-        return times_for_weekday(
-            load_user_settings().get('lesson_times'), weekday)
+        """优先用数据库里的作息（当天临时作息 > 按星期），再退回 settings。"""
+        return lesson_times_for_today()
 
     def _today_courses(self) -> list:
         try:
@@ -390,8 +472,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 self._remember_window_state()
                 # 用 singleShot 让窗口状态先落定，再摆悬浮窗
                 QTimer.singleShot(0, mini.show_all)
+                QTimer.singleShot(0, self._refresh_reminder_placement)
             elif mini.is_visible() and self.isActiveWindow():
                 mini.hide_all()
+                QTimer.singleShot(0, self._refresh_reminder_placement)
             return
 
         # 悬浮层的显示/隐藏交给 _poll_mini 轮询处理：
@@ -636,7 +720,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 self.reminder_card.nagged.connect(self._on_reminder_nagged)
                 self.reminder_card.item_finished.connect(
                     self._on_reminder_item_finished)
-            self.reminder_card.set_avoid_rect(self._reminder_avoid_rect())
+            self.reminder_card.set_avoid_rects(self._reminder_avoid_rects())
             self.reminder_card.add_items(items)
 
             titles = '、'.join(
@@ -691,20 +775,25 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         except Exception:                       # noqa: BLE001
             pass
 
-    def _reminder_avoid_rect(self):
-        """悬浮层此刻占的位置（右下角小方块 / 顶部条），卡片要避开。"""
+    def _reminder_avoid_rects(self):
+        """悬浮层此刻占的位置：顶条和右下角小方块分别算，不能 union。"""
         try:
             mini = self.mini
-            rects = [widget.frameGeometry() for widget in (mini.chip, mini.bar)
-                     if widget.isVisible()]
-            if not rects:
-                return None
-            rect = rects[0]
-            for extra in rects[1:]:
-                rect = rect.united(extra)
-            return rect
+            return [widget.frameGeometry()
+                    for widget in (mini.bar, mini.chip)
+                    if widget.isVisible()]
         except Exception:                       # noqa: BLE001
-            return None
+            return []
+
+    def _refresh_reminder_placement(self):
+        """悬浮层显隐/移动后，让已经显示的提醒卡片重新避让。"""
+        card = getattr(self, 'reminder_card', None)
+        if card is None:
+            return
+        try:
+            card.set_avoid_rects(self._reminder_avoid_rects())
+        except Exception as e:                  # noqa: BLE001
+            log('reminder', f'重新定位卡片失败: {e!r}')
 
     def _reload_general(self):
         cfg = load_user_settings()
@@ -759,23 +848,44 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         n_rows = self.data['model_classlist_today']._df.shape[0]
         show_size = f'{max(n_rows + 1, 2)}x5'
 
+        # 左侧「临时作息（仅今天）」：面板显示今天生效值（有覆盖用覆盖），
+        # 但"原作息"基准必须是周模板 —— 否则已有覆盖时点完成/恢复原作息
+        # 会把覆盖本身当成基准，误删覆盖或"恢复"成覆盖值。
+        # 只动这个日期，周模板和其他日期都不碰。
+        day = today.date()
+        weekly_times = weekly_times_for_today(day)
+        try:
+            override = shared_store().load_lesson_time_overrides(day)
+        except Exception as e:                  # noqa: BLE001
+            print(f'[classlist] 读取当天临时作息失败: {e!r}')
+            override = []
+        side = TempScheduleEditor(rows=n_rows)
+        side.set_original(weekly_times)
+        side.set_times(override or weekly_times)
+
+        def _save_classlist_and_times(df):
+            """保存课表 + 当天临时作息；面板值等于原作息时删掉覆盖。"""
+            save_today_classlist_and_times(df, side, day)
+
         if len(selected_index):
             dlg = TableEditor(
                 self.data['model_classlist_today'],
                 selected_index=selected_index,
                 filter=self.data['classes'], title='调整课表',
                 savepath='',
-                on_save=_save_today_classlist,
+                on_save=_save_classlist_and_times,
                 show_size=show_size, default_simple=True,
-                row_ops=True)                       # ← 允许加/删行
+                row_ops=True,                       # ← 允许加/删行
+                side_widget=side)                   # ← 左侧临时作息面板
         else:
             dlg = TableEditor(
                 self.data['model_classlist_today'],
                 filter=self.data['classes'], title='调整课表',
                 savepath='',
-                on_save=_save_today_classlist,
+                on_save=_save_classlist_and_times,
                 default_simple=True, show_size=show_size,
-                row_ops=True)                       # ← 允许加/删行
+                row_ops=True,                       # ← 允许加/删行
+                side_widget=side)                   # ← 左侧临时作息面板
 
         self.track_dialog('wn_classlist', dlg)
         dlg.finished.connect(self._after_classlist_edit)
@@ -788,57 +898,31 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         self.classlist_tv.setCurrentIndex(QModelIndex())
         if getattr(self, '_v2', None) is not None:
             self._v2.refresh()
+        # 保存后重算提醒候选点：当天临时作息改了，提醒时间必须跟着变。
+        # 取消（Rejected）时数据没变，不重算，免得把刚算好的候选点/触发窗口弄丢。
+        if _result == QDialog.Accepted:
+            try:
+                self.reminder_engine.reload()
+            except Exception as e:              # noqa: BLE001
+                log('reminder', f'课表/临时作息保存后重载失败: {e!r}')
 
     def openWn_Onduty(self, stu: QModelIndex|None = None):
+        """双击主页值日表 → 调整今日值日。
+
+        只打开"当天"这一列，保存时也只替换当天记录。未来值日的整表
+        编辑留在设置页「值日生生成 → 直接编辑未来值日」。
+        v2 值日行只携带业务行号；空索引时仍然打开今日值日编辑器。
+        """
         if self.reuse_dialog('wn_Onduty'):
             return
-        # v2 值日行只携带业务行号；空索引时仍允许打开完整值日表。
-        if stu is None or not stu.isValid():
-            model = self.onduty_tv.model()
-            stu = (model.index(0, 0)
-                   if model is not None and model.rowCount() > 0
-                   else QModelIndex())
-        data = stu.data() if stu.isValid() else None
         self.onduty_tv.clearSelection()
 
-        content_delegate = lambda names: OndutyContentDelegate(names, get_onduty_jobs())
-
-        if data == '暂无值日信息':
-            dlg = TableEditor(
-                self.data['onduty_model'],
-                filter=self.data['stu_model']['name'], title='调整值日',
-                savepath='',
-                title_filter=QDateEditDelegate,
-                content_filter=content_delegate,
-                simple_show=5, default_simple=True, show_size='6x5',
-                col_min_width=220,
-                on_save=_save_onduty_from_editor)
-        else:
-            today_df = self.data['model_onduty_today']._df
-            rows = today_df.index[today_df.iloc[:, 0] == data]
-
-            onduty_df = self.data['onduty_model']._df
-            if str_date in onduty_df.columns:
-                col = int(onduty_df.columns.get_loc(str_date))
-            else:
-                col = 0
-
-            if len(rows) and col < 5:
-                selected_index = [(int(r), col) for r in rows]
-            else:
-                selected_index = None
-
-            dlg = TableEditor(
-                self.data['onduty_model'],
-                selected_index=selected_index,
-                filter=self.data['stu_model']['name'], title='调整值日',
-                savepath='',
-                title_filter=QDateEditDelegate,
-                content_filter=content_delegate,
-                simple_show=5, default_simple=True, show_size='6x5',
-                col_min_width=220,
-                on_save=_save_onduty_from_editor)
-
+        dlg = TodayOndutyEditor(
+            self.data['model_onduty_today'],
+            day=str_date,
+            names=self.data['stu_model']['name'].tolist(),
+            on_save=_save_today_onduty,
+        )
         self.track_dialog('wn_Onduty', dlg)
         dlg.finished.connect(self._after_onduty_edit)
         dlg.show()

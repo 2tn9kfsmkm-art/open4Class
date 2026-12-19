@@ -11,8 +11,8 @@
 """
 
 from PySide6.QtCore import (
-    QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QRect, Qt,
-    QTimer, Signal,
+    QEasingCurve, QParallelAnimationGroup, QPoint, QPropertyAnimation, QRect,
+    QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -28,8 +28,8 @@ from ui import tokens
 
 MARGIN = 28                       # 距屏幕边缘
 SHADOW = 18                       # 给投影留的边
-HEADER_H = 62
-FOOTER_H = 60
+PLACE_GAP = 12                    # 卡片与悬浮层方块之间的空隙
+SCROLLBAR_W = 12                  # 出现滚动条时从文字宽度里预留
 MAX_ROWS_VISIBLE = 5
 ROW_SECONDS = 1
 ANIM_ROW_MS = 200          # 勾掉一行：高度收起 + 淡出
@@ -56,6 +56,53 @@ def _palette():
     }
 
 
+def choose_card_position(available: QRect, size: QSize, obstacles=(),
+                         margin: int = MARGIN, gap: int = PLACE_GAP) -> QPoint:
+    """在可用区域里给卡片挑一个位置：默认右下，再避开一个个障碍。
+
+    以前把顶条和右下角小方块 ``united()`` 成一个大矩形，再"放到它上方"，
+    结果必然把卡片夹到屏幕顶部。这里改成逐个判断候选位置：
+    右下 → 每个障碍上方 → 每个障碍左侧 → 障碍下方，选最近的空位。
+
+    Args:
+        available: 屏幕可用区域（全局坐标）。
+        size: 卡片尺寸。
+        obstacles: 需要避开的矩形列表（顶条、右下角入口等）。
+
+    Returns:
+        卡片左上角坐标。若实在没有空位，返回与障碍重叠最少的位置。
+    """
+    width = max(1, int(size.width()))
+    height = max(1, int(size.height()))
+    area = available.adjusted(8, 8, -8, -8)
+    base_x = available.right() - width - margin
+    base_y = available.bottom() - height - margin
+    base = QPoint(base_x, base_y)
+
+    candidates = [base]
+    for rect in obstacles:
+        candidates.append(QPoint(base_x, rect.top() - height - gap))
+        candidates.append(QPoint(rect.left() - width - gap, base_y))
+        candidates.append(QPoint(base_x, rect.bottom() + gap))
+
+    best_point = base
+    best_score = None
+    for point in candidates:
+        rect = QRect(point, QSize(width, height))
+        inside = area.contains(rect)
+        overlap = 0
+        for obstacle in obstacles:
+            common = rect.intersected(obstacle)
+            if not common.isEmpty():
+                overlap += common.width() * common.height()
+        distance = (point.x() - base_x) ** 2 + (point.y() - base_y) ** 2
+        score = (not inside, overlap > 0, overlap, distance)
+        if best_score is None or score < best_score:
+            best_score = score
+            best_point = point
+    return best_point
+
+
 class _Row(QFrame):
     """一条待办：大号勾选框 + 标题/备注 + 右侧状态。整行可点。"""
 
@@ -77,7 +124,9 @@ class _Row(QFrame):
         self.setObjectName('reminderRow')
         self.setSizePolicy(QSizePolicy.Policy.Preferred,
                            QSizePolicy.Policy.Minimum)
-        self.setMinimumHeight(72)       # 触屏上一行至少这么高才好点
+        self._min_height = 72
+        self._text_spacing = 3
+        self.setMinimumHeight(self._min_height)       # 触屏上一行至少这么高
         self.setStyleSheet(
             f'QFrame#reminderRow {{ background: transparent;'
             f' border-bottom: 1px solid {pal["line"]}; }}')
@@ -206,6 +255,38 @@ class _Row(QFrame):
         self._refresh_state()
         self._on_nag(self.item)
 
+    # ---------- 布局 ----------
+    def preferred_height(self, available_width: int) -> int:
+        """按真实可用宽度算这一行需要多高（标题/备注可能换行）。
+
+        ``available_width`` 是整行宽度（含行内边距）。布局稳定后再调用，
+        不能再用 ``sizeHint()`` 预估值，否则长文本会被压扁。
+        """
+        self.ensurePolished()
+        self._refresh_state()
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        spacing = max(0, layout.spacing())
+        tick = self.check.width()
+        state_w = self.state_l.sizeHint().width()
+        inner = (available_width - margins.left() - margins.right()
+                 - tick - state_w - spacing * 2)
+        inner = max(80, inner)
+
+        title_h = self.title_l.heightForWidth(inner)
+        if title_h < 0:
+            title_h = self.title_l.fontMetrics().height()
+        note_h = 0
+        if not self.note_l.isHidden():        # 父窗口还没显示时 isVisible() 为假
+            note_h = self.note_l.heightForWidth(inner)
+            if note_h < 0:
+                note_h = self.note_l.fontMetrics().height()
+        content = title_h
+        if note_h:
+            content += self._text_spacing + note_h
+        needed = max(tick, content) + margins.top() + margins.bottom() + 1
+        return max(self._min_height, needed)
+
     # ---------- 显示 ----------
     def _refresh_state(self):
         pal = _palette()
@@ -227,7 +308,8 @@ class _Row(QFrame):
         scale = tokens.current_font_scale()
         tick = max(26, int(round(32 * scale)))
         radius = max(7, int(round(9 * scale)))
-        self.setMinimumHeight(max(64, int(round(72 * scale))))
+        self._min_height = max(64, int(round(72 * scale)))
+        self.setMinimumHeight(self._min_height)
         self.check.setFixedSize(tick, tick)
         self.check.setStyleSheet(f'''
             QPushButton#reminderTick {{
@@ -276,9 +358,10 @@ class ReminderCard(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         self._rows = {}
-        self._avoid = None
+        self._avoid_rects = []
         self._closing = False
         self._close_anim = None
+        self._sync_pending = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(SHADOW, SHADOW, SHADOW, SHADOW)
@@ -372,6 +455,7 @@ class ReminderCard(QWidget):
             self._resize_card()
             self.show()
             self._place()
+            self._schedule_settle()
 
     def dismiss_all(self):
         for key in list(self._rows):
@@ -384,8 +468,15 @@ class ReminderCard(QWidget):
         return list(self._rows)
 
     def set_avoid_rect(self, rect):
-        """传入悬浮层小窗的全局矩形，卡片会往上挪开。"""
-        self._avoid = rect
+        """单障碍兼容写法（旧调用）。"""
+        self.set_avoid_rects([rect] if rect is not None else [])
+
+    def set_avoid_rects(self, rects):
+        """传入所有要避开的全局矩形（顶条、右下角入口），逐个避让。"""
+        cleaned = [QRect(rect) for rect in (rects or [])]
+        if cleaned == self._avoid_rects:
+            return
+        self._avoid_rects = cleaned
         if self.isVisible():
             self._place()
 
@@ -412,7 +503,8 @@ class ReminderCard(QWidget):
             QPushButton {{
                 background: {pal['primary']}; color: white;
                 border: none; border-radius: 10px;
-                padding: 9px 26px; font-size: {_pt(12.5)}; font-weight: bold;
+                padding: 9px 26px; margin: 0;
+                font-size: {_pt(12.5)}; font-weight: bold;
             }}
             QPushButton:hover {{ background: {pal["primary_hover"]}; }}
             QPushButton:pressed {{ background: {pal["primary_pressed"]}; }}
@@ -455,6 +547,7 @@ class ReminderCard(QWidget):
             self._retitle()
             self._resize_card()
             self._place()
+            self._schedule_settle()
             return
         self._animate_close()
 
@@ -494,32 +587,67 @@ class ReminderCard(QWidget):
         self.count_l.setVisible(count > 1)
 
     def _resize_card(self):
-        """宽度跟屏幕走；高度按实际行数算，条目多时限制高度并内部滚动。"""
+        """按真实内容算高度：5 条以内随内容长，超出后内部滚动。"""
         screen = self.screen() or QApplication.primaryScreen()
         geo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
         width = int(geo.width() * 0.34)
         width = max(460, min(620, width))
         self.setFixedWidth(width + SHADOW * 2)
 
-        visible = list(self._rows.values())[:MAX_ROWS_VISIBLE]
-        content = sum(row.sizeHint().height() for row in visible)
-        content = min(content, int(geo.height() * 0.45))
-        pad = 14                        # QScrollArea 自身吃掉的高度 + 底部留白
-        self._scroll.setFixedHeight(content + pad)
-        self.setFixedHeight(HEADER_H + content + pad + FOOTER_H + SHADOW * 2)
+        rows = list(self._rows.values())
+        # 出现滚动条时，文字可用宽度要减掉它，重新算换行高度
+        scrollbar = SCROLLBAR_W if len(rows) > MAX_ROWS_VISIBLE else 0
+        row_width = max(200, width - scrollbar)
+        for row in rows:
+            row.ensurePolished()
+            row.setMinimumHeight(row.preferred_height(row_width))
+
+        self._rows_box.activate()
+        content = max(self._rows_box.sizeHint().height(),
+                      self._rows_box.minimumSize().height())
+        holder = self._scroll.widget()
+        holder.setMinimumHeight(content)
+
+        if len(rows) > MAX_ROWS_VISIBLE:
+            visible = rows[:MAX_ROWS_VISIBLE]
+            target = min(content,
+                         sum(row.minimumHeight() for row in visible))
+        else:
+            target = content
+        target = max(1, min(target, int(geo.height() * 0.6)))
+        self._scroll.setFixedHeight(target)
+
+        # 头部 / 底部用布局真实 sizeHint，不再靠固定常量反推
+        self.frame.layout().activate()
+        total = self.layout().sizeHint().height()
+        max_total = max(260, int(geo.height() * 0.72))
+        if total > max_total:
+            target = max(80, target - (total - max_total))
+            self._scroll.setFixedHeight(target)
+            self.frame.layout().activate()
+            total = self.layout().sizeHint().height()
+        self.setFixedHeight(total)
+
+    def _schedule_settle(self):
+        """窗口显示后再按真实 viewport 宽度校正一次，避免预估值残留。"""
+        if self._sync_pending:
+            return
+        self._sync_pending = True
+        QTimer.singleShot(0, self._settle_geometry)
+
+    def _settle_geometry(self):
+        self._sync_pending = False
+        if not self._rows or not self.isVisible():
+            return
+        self._resize_card()
+        self._place()
 
     def _place(self):
+        """右下角为锚点，逐个避开顶条和右下角入口。"""
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
             return
         geo = screen.availableGeometry()
-        width, height = self.width(), self.height()
-        x = geo.right() - width - MARGIN
-        y = geo.bottom() - height - MARGIN
-        mine = QRect(x, y, width, height)
-        if self._avoid is not None and self._avoid.intersects(mine):
-            y = self._avoid.top() - height - 12
-            mine = QRect(x, y, width, height)
-        x = max(geo.left() + 8, x)
-        y = max(geo.top() + 8, y)
-        self.move(x, y)
+        point = choose_card_position(
+            geo, QSize(self.width(), self.height()), self._avoid_rects)
+        self.move(point)

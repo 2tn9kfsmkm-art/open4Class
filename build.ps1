@@ -75,4 +75,40 @@ if ((Test-Path (Join-Path $distDir "main.exe")) -and -not (Test-Path $exe)) {
     Rename-Item (Join-Path $distDir "main.exe") "ClassManager.exe"
 }
 
+# 独立更新程序：主程序退出后由它正常打开安装包（不静默）。
+# 用 --onefile 编成单文件，再拷进 build\main.dist，installer.iss 的
+# "build\main.dist\*" 就会把它一起打进安装包。
+Write-Host "[build] compiling updater (ClassManagerUpdater.exe)..."
+$updaterNuitkaArgs = @(
+    "-m", "nuitka", "updater_app.py",
+    # Nuitka 4.3.5 的 onefile 默认用 zstd 压缩，在本机报 "Allocation error"
+    # （系统内存只用了约一半，不是内存耗尽）；--onefile-no-compression 实测
+    # 可稳定产出约 22.9MB 的单文件 exe。体积大一点换打包成功率。
+    "--onefile",
+    "--onefile-no-compression",
+    "--msvc=latest",
+    "--windows-console-mode=disable",
+    "--windows-icon-from-ico=resources\icon.ico",
+    "--company-name=Shixi High School",
+    "--product-name=ClassManager Updater",
+    "--file-description=ClassManager Updater",
+    "--file-version=$fileVersion",
+    "--product-version=$fileVersion",
+    "--output-dir=build\updater",
+    "--assume-yes-for-downloads",
+    "--nofollow-import-to=pytest",
+    "--remove-output"
+)
+& python @updaterNuitkaArgs
+if ($LASTEXITCODE -ne 0) { Write-Host "[build] updater FAILED"; exit 1 }
+
+$updaterSrc = Join-Path $PSScriptRoot "build\updater\updater_app.exe"
+if (-not (Test-Path $updaterSrc)) {
+    Write-Host "[build] updater exe not found: $updaterSrc"
+    exit 1
+}
+$updaterDest = Join-Path $distDir "ClassManagerUpdater.exe"
+Copy-Item -Path $updaterSrc -Destination $updaterDest -Force
+
 Write-Host "[build] done: $exe"
+Write-Host "[build] updater: $updaterDest"

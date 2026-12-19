@@ -88,4 +88,6 @@ def test_onduty_save_goes_to_database(sqlite_mode):
         UserSettings.QMessageBox = original
 
     assert saved.get('info') is True
-    assert len(store().load_onduty()) == 5      # 1 周 × 5 天
+    loaded = store().load_onduty()
+    # 行数 = 每天实际人数（3 人），列数 = 1 周 × 5 个工作日
+    assert loaded.shape == (3, 5)

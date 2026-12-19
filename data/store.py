@@ -15,6 +15,10 @@ from pandas import DataFrame
 
 APPS_COLUMNS = ['软件链接', 'path']
 
+# 主页值日表「今天还没有安排」时显示的占位文本。
+# 它只是界面占位，不是数据：store 写入时要过滤掉，绝不能落库。
+ONDUTY_PLACEHOLDER = '暂无值日信息'
+
 
 class Store(ABC):
     """五张主表 + 某天课表的读写接口。返回值一律是 DataFrame。"""
@@ -72,14 +76,40 @@ class Store(ABC):
     def save_lesson_times(self, mapping: dict) -> None:
         """整体替换作息表。"""
 
+    @abstractmethod
+    def load_lesson_time_overrides(self, d: date) -> list[tuple[str, str]]:
+        """某一天的临时作息 ``[(start, end), ...]``；没有覆盖时返回空列表。
+
+        注意：这是**按日期**的覆盖，只影响 ``d`` 这一天；周模板仍然在
+        :meth:`load_lesson_times` 里，两者不能混写。
+        """
+
+    @abstractmethod
+    def save_lesson_time_overrides(self, d: date,
+                                   slots: list[tuple[str, str]]) -> None:
+        """保存某一天的临时作息；传空列表即删除覆盖。"""
+
+    @abstractmethod
+    def delete_lesson_time_overrides(self, d: date) -> None:
+        """删除某一天的临时作息覆盖。"""
+
+    @abstractmethod
+    def has_lesson_time_override(self, d: date) -> bool:
+        """某一天是否有临时作息覆盖。"""
+
     # ---- 值日 ----
     @abstractmethod
     def load_onduty(self) -> DataFrame:
-        """列名为日期 ``YYYY-MM-DD``，每列最多 5 行。"""
+        """列名为日期 ``YYYY-MM-DD``，行数 = 所有日期里的最大位置数。"""
 
     @abstractmethod
     def save_onduty(self, df: DataFrame) -> None:
         """整体替换值日表。"""
+
+    @abstractmethod
+    def save_onduty_for_date(self, d: date, df: DataFrame,
+                             jobs=None, names=None) -> None:
+        """只替换某一天（df 只含当天一列），其他日期保持不动。"""
 
     # ---- 应用链接 ----
     @abstractmethod
