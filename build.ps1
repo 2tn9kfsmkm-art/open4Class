@@ -1,19 +1,13 @@
 ﻿# Build ClassManager with Nuitka (standalone).
-# Usage:  .\build.ps1            -> version from latest git tag
-#         .\build.ps1 0.40.0     -> explicit version
+# Usage:  .\build.ps1            -> default version 2.0.0-dev.1
+#         .\build.ps1 2.0.0-dev.1 -> explicit version
 
-param([string]$Version = "", [string]$Compiler = "auto")
+param([string]$Version = "2.0.0-dev.1", [string]$Compiler = "auto")
 
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
-if (-not $Version) {
-    try {
-        $tag = (git describe --tags --abbrev=0) 2>$null
-        if ($tag) { $Version = $tag.TrimStart('v') }
-    } catch { }
-}
-if (-not $Version) { $Version = "0.0.0" }
+if (-not $Version) { $Version = "2.0.0-dev.1" }
 Write-Host "[build] version: $Version"
 
 # Windows 版本资源只认数字：1.0.0-beta.1 -> 1.0.0.0

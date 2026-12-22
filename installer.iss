@@ -8,7 +8,7 @@
 ; ============================================================
 
 #ifndef APPVERSION
-  #define APPVERSION "1.2.6"
+  #define APPVERSION "2.0.0-dev.1"
 #endif
 
 #define APPNAME      "班级管理系统"
