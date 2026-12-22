@@ -474,7 +474,7 @@ class MainV2(QWidget):
             + self._top_content_box.spacing(),
         )
         self._top_bar.setFixedHeight(top_h)
-        self._schedule_head.setFixedHeight(self._px(44))
+        self._fit_schedule_fonts()
         # 宽屏时进度状态相对整条顶栏居中（叠在左右信息之间）；
         # 窄屏时退回普通三列，避免和左侧日期时间重叠。
         overlay = width >= 1300
@@ -510,6 +510,24 @@ class MainV2(QWidget):
         self._refresh_apps()
         self._refresh_logo()
         self._update_duty_layout(getattr(self, '_duty_count', 0))
+
+    def _schedule_font_factor(self) -> float:
+        """课表字号随左侧栏宽度缩放：栏越窄字越小，宽屏保持原字号。"""
+        from ui.tokens import current_font_scale
+        side_w = max(190, round((self.width() or 1920) * 0.18))
+        factor = max(0.65, min(1.0, side_w / 420.0))
+        return factor * current_font_scale()
+
+    def _fit_schedule_fonts(self):
+        """左栏标题和课程名的字号/标题高度跟随承载它的栏宽。"""
+        factor = self._schedule_font_factor()
+        self._schedule_font_scale = factor
+        header_pt = 24 * factor
+        self._schedule_head.setStyleSheet(
+            'color: white; background: transparent; font-weight: bold;'
+            f' font-size: {header_pt:.1f}pt; letter-spacing: 2px;')
+        self._schedule_head.setFixedHeight(
+            max(self._px(28), int(header_pt * 1.7)))
 
     def _update_duty_layout(self, count: int):
         """值日至少保留 5 行的高度；超过 5 行按行数增加面板占比。"""
@@ -904,6 +922,9 @@ class MainV2(QWidget):
         self._schedule_box.addStretch(1)
         self._schedule_box.insertStretch(0, 1)
 
+        factor = self._schedule_font_factor()
+        idx_pt = 11 * factor
+        name_pt = 20 * factor
         for i, course in enumerate(courses):
             if not course:
                 continue
@@ -938,10 +959,13 @@ class MainV2(QWidget):
                                QSizePolicy.Policy.Preferred)
             text_color = current_text if is_current else '#FFFFFF'
             sub_color = current_text if is_current else 'rgba(255, 255, 255, 184)'
-            for lbl, color in ((idx, sub_color), (name, text_color)):
+            for lbl, color, size_pt in ((idx, sub_color, idx_pt),
+                                        (name, text_color, name_pt)):
                 # 让双击落在卡片本身，而不是被 QLabel 吃掉
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                lbl.setStyleSheet(f'color: {color}; background: transparent;')
+                lbl.setStyleSheet(
+                    f'color: {color}; background: transparent;'
+                    f' font-size: {size_pt:.1f}pt;')
             v.addWidget(idx, 0)
             v.addWidget(name, 0)
             for lbl in (idx, name):

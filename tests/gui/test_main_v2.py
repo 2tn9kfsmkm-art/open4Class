@@ -282,6 +282,22 @@ class TestLayoutDetails:
         assert abs(center.mapTo(v2, center.rect().center()).x()
                    - v2.width() // 2) <= 2
 
+    def test_schedule_fonts_shrink_with_sidebar(self, v2, qtbot):
+        sizes = {}
+        for width, height in ((1920, 1080), (1024, 640)):
+            v2.setGeometry(0, 0, width, height)
+            v2._responsive_key = None
+            v2._signature = None
+            v2._apply_responsive_metrics()
+            v2.refresh()
+            qtbot.wait(10)
+            card = _schedule_cards(v2)[0]
+            labels = {lbl.objectName(): lbl for lbl in card.findChildren(QLabel)}
+            sizes[width] = (v2._schedule_head.font().pointSizeF(),
+                            labels['v2PeriodName'].font().pointSizeF())
+        assert sizes[1024][0] < sizes[1920][0]
+        assert sizes[1024][1] < sizes[1920][1]
+
     def test_progress_bar_is_above_text_row(self, v2, qtbot):
         qtbot.wait(20)
         bar_y = v2.progress.mapTo(v2, QPoint(0, 0)).y()

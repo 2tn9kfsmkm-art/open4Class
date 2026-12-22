@@ -1848,6 +1848,11 @@ class SettingsDialog(QDialog):
         self.saved_l = QLabel('')
         self.saved_l.setStyleSheet('color: @primary; font-size: 12pt;')
         bottom.addWidget(self.saved_l)
+        # 提示 2 秒后消失；定时器挂在对话框上，窗口关闭被销毁时一起销毁，
+        # 避免 QTimer.singleShot 的 lambda 在窗口删除后访问已销毁的 QLabel。
+        self._saved_timer = QTimer(self)
+        self._saved_timer.setSingleShot(True)
+        self._saved_timer.timeout.connect(self._clear_saved_hint)
         bottom.addStretch(1)
         self.close_btn = QPushButton('关闭')
         self.close_btn.clicked.connect(self.accept)
@@ -1856,10 +1861,13 @@ class SettingsDialog(QDialog):
 
     def show_saved(self, text: str = '已保存'):
         """底部闪一条提示，2 秒后自动消失。"""
-        from PySide6.QtCore import QTimer
-
         self.saved_l.setText(f'✓ {text}')
-        QTimer.singleShot(2000, lambda: self.saved_l.setText(''))
+        self._saved_timer.start(2000)
+
+    def _clear_saved_hint(self):
+        """定时器回调：窗口仍存在时才清空提示。"""
+        if self.saved_l is not None:
+            self.saved_l.setText('')
 
     def _wrap_scroll(self, widget, min_width=0):
         """把任意 QWidget 包成带滚动条的 Tab 内容。"""
