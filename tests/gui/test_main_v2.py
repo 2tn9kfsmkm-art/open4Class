@@ -282,6 +282,25 @@ class TestLayoutDetails:
         assert abs(center.mapTo(v2, center.rect().center()).x()
                    - v2.width() // 2) <= 2
 
+    def test_progress_bar_is_above_text_row(self, v2, qtbot):
+        qtbot.wait(20)
+        bar_y = v2.progress.mapTo(v2, QPoint(0, 0)).y()
+        for label in (v2.class_lbl, v2.clock_date, v2.progress_title):
+            assert bar_y < label.mapTo(v2, QPoint(0, 0)).y()
+
+    def test_time_and_week_sit_right_of_progress_text(self, v2, qtbot):
+        qtbot.wait(20)
+        title_x = v2.progress_title.mapTo(v2, QPoint(0, 0)).x()
+        assert v2.clock_time.mapTo(v2, QPoint(0, 0)).x() > title_x
+        assert v2.clock_week.mapTo(v2, QPoint(0, 0)).x() > title_x
+        # 日期仍在左侧，不在中间状态组里
+        assert v2.clock_date.mapTo(v2, QPoint(0, 0)).x() < title_x
+
+    def test_app_panel_reserves_three_rows(self, v2):
+        tiles = v2.findChildren(QToolButton)
+        row_h = max(tile.sizeHint().height() for tile in tiles)
+        assert v2._app_frame.height() >= 3 * row_h
+
     def test_message_add_button_opens_editor(self, v2):
         v2.msg_add_btn.click()
         assert v2.main.opened[-1] == ('message', None)
@@ -412,8 +431,9 @@ class TestProgressBar:
 
         v2._refresh_progress()
 
-        assert '课间' in v2.progress_title.text()
-        assert '数学' in v2.progress_title.text()
+        assert v2.progress_title.text() == '课间'
+        assert not v2.progress_time.isVisible()
+        assert not v2.next_pill.isVisible()
         assert 45 <= v2.progress.value() <= 55       # 08:40–08:50 已过一半
 
     def test_after_school_shows_finished(self, v2, monkeypatch):
@@ -423,9 +443,9 @@ class TestProgressBar:
 
         v2._refresh_progress()
 
-        assert '放学' in v2.progress_title.text()
-        assert '结束' in v2.progress_time.text()
-        assert '明天' in v2.next_pill.text()
+        assert v2.progress_title.text() == '放学'
+        assert not v2.progress_time.isVisible()
+        assert not v2.next_pill.isVisible()
 
     def test_before_school_shows_first_lesson(self, v2, monkeypatch):
         times = self._freeze_time(monkeypatch, 7, 30)
@@ -434,8 +454,8 @@ class TestProgressBar:
 
         v2._refresh_progress()
 
-        assert '早读前' in v2.progress_title.text()
-        assert '08:00' in v2.next_pill.text()
+        assert v2.progress_title.text() == '早读前'
+        assert not v2.next_pill.isVisible()
 
     def test_date_time_week_share_one_line(self, v2, monkeypatch):
         self._freeze_time(monkeypatch, 12, 30)

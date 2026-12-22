@@ -51,20 +51,10 @@ QLabel#v2Class {
     color: @primary;
     background: transparent;
 }
-QLabel#v2ClockDate {
+QLabel#v2ClockDate, QLabel#v2ClockTime, QLabel#v2ClockWeek {
     font-size: @font-h2;
+    font-weight: normal;
     color: @neutral-800;
-    background: transparent;
-}
-QLabel#v2ClockTime {
-    font-size: @font-h1;
-    font-weight: bold;
-    color: @neutral-900;
-    background: transparent;
-}
-QLabel#v2ClockWeek {
-    font-size: @font-body;
-    color: @neutral-600;
     background: transparent;
 }
 QLabel#v2CdLabel {
