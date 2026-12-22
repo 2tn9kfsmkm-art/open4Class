@@ -526,8 +526,11 @@ class MainV2(QWidget):
         self._schedule_head.setStyleSheet(
             'color: white; background: transparent; font-weight: bold;'
             f' font-size: {header_pt:.1f}pt; letter-spacing: 2px;')
+        # 用真实字体像素高度定标题框高度；pt×系数会低估，导致「课表」上下被裁
+        self._schedule_head.ensurePolished()
+        fm = self._schedule_head.fontMetrics()
         self._schedule_head.setFixedHeight(
-            max(self._px(28), int(header_pt * 1.7)))
+            max(self._px(32), fm.height() + self._px(14)))
 
     def _update_duty_layout(self, count: int):
         """值日至少保留 5 行的高度；超过 5 行按行数增加面板占比。"""

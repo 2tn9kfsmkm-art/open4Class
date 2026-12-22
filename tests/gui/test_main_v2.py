@@ -293,6 +293,9 @@ class TestLayoutDetails:
             qtbot.wait(10)
             card = _schedule_cards(v2)[0]
             labels = {lbl.objectName(): lbl for lbl in card.findChildren(QLabel)}
+            # 标题框必须容得下真实字高，否则「课 表」会被上下裁掉
+            assert v2._schedule_head.height() >= (
+                v2._schedule_head.fontMetrics().height() + 4)
             sizes[width] = (v2._schedule_head.font().pointSizeF(),
                             labels['v2PeriodName'].font().pointSizeF())
         assert sizes[1024][0] < sizes[1920][0]
