@@ -1,21 +1,158 @@
-下面是交接文档初稿。在 3 天 + AI 开发的约束下，我把它写成"可执行 spec + 路线图"，把必须做和可砍项显式分开。**请重点看第 3、4 节（接口契约）和第 11 节（路线图）**，那是最容易在后续开发中跑偏的地方。
-
----
-
 # ClassManager 项目交接文档
+
+> **先读这一节。** 下方“旧文档（v1.0 初稿）”是 2026-10-30 写的重构规划，其中
+> “CSV + PyQt5 待迁移”“3 天交付路线图”等内容已经过期，仅作历史背景保留。
+> 当前实际状态、开发约定、构建方式和后续设想以本节为准，**有冲突时以代码和本节为准**。
 
 | 项 | 值 |
 |---|---|
-| 文档版本 | v1.0-draft |
-| 项目代号 | ClassManager |
-| 交接对象 | 后续 AI 驱动开发团队 |
-| 计划工期 | 3 个自然日 |
-| 关键约束 | 后续开发以 AI 为主，人工仅评审与验收 |
-| 决策基线 | 见 §2 决策摘要 |
+| 文档版本 | v2.0-dev.1-handoff |
+| 最后更新 | 2026-12-24 |
+| 当前阶段 | v2.0 UI 开发（`dev` 分支） |
+| 当前代码基线 | `dev` @ `3c3f914`（`origin/dev` 同；本 HANDOFF 的文档更新在它之后的本地提交里） |
+| 最近 tag | `v2.0.0-dev.1` → `282dbe2`（已推送；注意不是 HEAD，后面有一个打包默认版本提交） |
+| `main` | `a61b183`（v1.2.6，维护分支） |
+| 项目代号 | ClassManager（高中班务管理软件） |
+| 技术栈 | Python 3.13、PySide6、pandas、SQLite、pytest + pytest-qt |
 
 ---
 
-## 目录
+## 0. 当前交接（v2.0-dev.1）
+
+### 0.1 开始前必须知道的规则
+
+- 用户使用中文，回复也用中文；用户会直接看真机截图。
+- **UI 改动必须实际渲染截图检查**，不能只通过编译/测试或只说“已修改”。重点看 1024×640、1920×1080、3840×2160。
+- **未经用户明确说“push”，绝对不要 push 到 GitHub。**
+- 不要自作主张创建、移动或删除 tag；`v2.0.0-dev.1` 是用户确认后才打的。
+- **不要修改 `README.md`**（用户自己维护）；本文件 `HANDOFF.md` 可以更新。
+- 在 `dev` 上工作；不要 `reset --hard`、`checkout -- .`、覆盖其他人的未提交改动，不要动 `main` / v1.2.x，除非用户明确要求。
+- 用户之前明确抱怨过“另一个 agent 不肯动太多”：需求要完整落地，并按下面“已确认的设计约定”保持一致，不要擅自改回旧布局。
+- 每一轮 UI 修改后：运行相关测试并跑全量 pytest；本地提交（提交信息前缀如 `feat(ui v2):` / `fix(ui v2):` / `style(ui v2):`），报告 commit、测试结果、是否推送。
+
+### 0.2 当前代码事实（dev @ 3c3f914）
+
+**总体架构**
+
+- v2 是覆盖在旧 v1 上的新界面：`ui/window/main_window.py` 里调用 `install_v2_layout(self)`；主要实现是 `ui/window/main_v2.py`。
+- v1 控件仍存在但被递归隐藏，数据 model、设置、旧编辑器仍有部分复用；**不要破坏 v1 回退路径**（删掉 `install_v2_layout(self)` 调用应能回 v1）。
+- `Main.openWn_Message(message_id=None)`：v2 走 `ui/window/message_manager.py`；v1 仍走 `ui/window/message_editor.py` 富文本编辑器。
+- 样式：`stylesheet/v2_main.qss`，颜色/字号 token 在 `ui/tokens.py`。默认主色深红 `#9B0D14`，主题可由设置修改（例如用户截图里的蓝色是通过 `set_primary('#1F3A93')` 得到的），不要把红色写死进布局逻辑。
+- Qt QSS 的 `rgba()` alpha 是 0–255；无选择器的容器 stylesheet 会清掉子控件 QSS，必须用带 `#objectName` 的作用域规则。
+
+**顶部通栏和进度条（最近确认过，不要改回旧两行）**
+
+- 顶部通栏横跨全窗口，`v2TopBar` 的最上方是**满宽、自绘的进度条**（`_ProgressBar`，浮点比例，500ms 刷新，和悬浮窗 `lesson_state`/`describe` 状态一致：上课 / 课间 / 早读前 / 放学）。
+- 进度条下方只有**一行**：
+  - 左：只保留班级名 + 日期（学校名 label 保留为隐藏兼容，不显示；班级名前无学校名）。
+  - 中：简化的进度状态标题（上课为 `第 N 节 · 科目`，课间/早读前/放学只显示状态词） + 时间 + 周几；
+  - 右：倒计时（第一条始终显示，第二条宽度 ≥1200 才显示）。
+  - 日期、时间、周几在 QSS 中共用同一字号 `@font-h2`、同一颜色。
+  - 旧的 `progress_time` / `next_pill` label 仍存在但已隐藏（`_refresh_progress` 仍会写文本供兼容测试）；不要再把它们显示出来，除非用户改需求。
+  - 宽屏（≥1300）进度状态组通过 QGridLayout 叠层真正居中；窄屏退回三列避免与日期重叠。`_top_center_overlay` 记录状态。
+- 顶栏文字旧行：`v2ProgressTitle` 为 h1，`v2NextPill` 等旧样式可能仍在 QSS 中但 label 未显示。
+
+**左侧红色栏（只放课表和校徽）**
+
+- `self.sidebar` 现在指向左侧红色栏 `v2Schedule`（不是旧右栏）；`self.schedule_wrap` 是同一个控件。
+- 课表卡片：**两行标签**（上一行 `第 N 节`，下一行课程名大字），**不显示开始时间**；左对齐/右对齐按旧设计恢复（不是每个标签都水平居中）。
+- 课表整体在滚动视口里**竖直居中**（布局首尾各一个 stretch）；当 12 节内容超过可用高度时（如 1024×640）正常滚动。
+- 字号随左侧栏宽度缩放：`_schedule_font_factor()`（`max(190, width*0.18) / 420`，夹在 0.65–1.0，再乘 `current_font_scale()`），`_fit_schedule_fonts()` 设置标题字号/高度；课程卡片字号在 `_refresh_schedule()` 中按同 factor 设置。
+- 课表标题高度必须按真实字体像素：`ensurePolished()` 后 `fontMetrics().height() + self._px(14)`，不能写 `pt × 1.7`（之前这样写害标题上下被裁）。
+- 1920×1080 下 12 节课要能完整放下；1024×640 下滚动，不重叠。
+- 校徽固定在左侧栏底部，`self.logo_lbl`（objectName `v2Logo`）+ `_logo_box`。背景必须透明（主 QSS 有全局 `QWidget { background-color: white }`，不显式透明会出白条）。点击校徽打开开始菜单；开始菜单锚定 `v2.sidebar` / `v2.logo_lbl`。
+- **v2 的历史遗留“设置”按钮已经删除**（`settings_btn` 不存在）；设置仍从校徽菜单进入。
+- 左侧栏不再放应用。
+
+**中左栏（值日生 → 应用 → 随机点名）**
+
+- `self._mid` 是 `v2MidInner`，外面有 `QScrollArea#v2MidScroll`（`_build_middle`）；应用在值日下面、随机点名上面，是原来的位置。`_mid_box` 的块顺序：值日 / 应用 / 随机；`_fit_mid_height()` 负责设置内层最小高度。
+- 值日：至少保留 5 行高度；超过 5 行按行数撑高（`_update_duty_layout`），整栏滚动兜底。v1.2.6 合入后**值日人数不再固定 5 人**。
+- 应用：白底卡片 `v2AppPanel`，固定 3 列等宽（极窄才 2 列），`_app_available_width()` 用窗口宽度的 27% 估算（不要读 `_mid`/视口宽度，否则网格会把自己撑宽导致第三列被裁）。每格 `setFixedWidth(cell_w)`；图标 `_IconTile`：路径不存在或不是 exe/lnk 时画首字母色块（数据库里可能有别的电脑的 `C:\Users\seewo\...` 路径，必须 `normpath + isfile` 检查）。
+- **应用面板至少保留 3 行图标高度**（无论实际应用数量；`_refresh_apps` 中 `rows = max(3, ...)`，`app_frame.setFixedHeight`），否则会太矮。
+- 随机点名：压缩成一行标题 + 按钮。
+
+**消息（右栏）**
+
+- 右栏已取消，原来右栏的学校/日期/时间/倒计时都移到顶部通栏；`v2Messages` 现在是网格第 1 行第 2 列。
+- 多条结构化消息：SQLite `messages` 表，字段 `id/title/body/author/created_at/updated_at`；迁移 `data/migrations/m0003_messages.sql`，`core.models.MessageEntry`，Repository/Store 的 `list_messages` / `save_message` / `delete_message`。
+- v2 卡片显示标题、正文、`发布者 · 时间`；双击卡片按 `message_id` 编辑；头部「＋ 新建」打开 `ui/window/message_manager.py`（左侧列表、右侧标题/发布者/时间/内容，可新建/编辑/删除）。
+- 旧 `message.html` 首次加载导入为一条历史消息，保留原文件，写 `message.html.imported` 哨兵防止删空后重复导入。**v2 新消息不会反向写回旧 message.html**，v1 富文本编辑器仍用旧文件，这是已知限制。
+- 消息标题/条数/正文背景均透明；右上「＋ 新建」按钮保留。
+
+**悬浮提示**
+
+- 应用、课表、值日、消息、校徽的 hover tooltip 都已去掉（`setToolTip` 不再设置，`_IconTile` 设空字符串）；双击/点击功能保留。不要为了“方便”重新加回悬浮黑框，用户明确要求删掉。
+
+**设置即时生效 / 其它修复**
+
+- `Main._on_settings_changed`：主题/校徽改动后调用 `v2.apply_theme()` / `v2.refresh_logo()`，不重启生效。
+- `settings_window.py` 的保存提示 `_saved_timer` 是对话框子对象 QTimer（`_clear_saved_hint`），**不要改回** `QTimer.singleShot(2000, lambda: self.saved_l.setText(''))`：窗口关闭后 lambda 会抛 `RuntimeError: Internal C++ object (QLabel) already deleted`。
+- `data/migrations/migrate.py` 注册了 5 个迁移：1 initial、2 lesson_times、3 messages、4 onduty_unbounded_slots、5 lesson_time_overrides；不要复用版本号。
+- 已合并 `origin/main` v1.2.6（`a61b183`）：仅当天临时作息（`ui/component/temp_schedule_editor.py` / `lesson_time_overrides`）、只改当天值日编辑器（`ui/window/today_onduty_editor.py`）、值日无固定上限、独立 Updater 等。
+- `_after_classlist_edit` 同时做 v2.refresh 和 Accepted 时 `reminder_engine.reload()`；`openWn_Onduty` 用 `TodayOndutyEditor`，即使传入空索引也仍允许打开（v2 行号场景）。
+
+### 0.3 测试、截图与开发环境
+
+- 全量测试命令（最近通过）：
+
+```powershell
+cd "C:\Users\elgin\Desktop\widegt 3.2"
+$env:QT_QPA_PLATFORM = 'offscreen'
+python -m pytest -q -p no:cacheprovider
+```
+
+- 关键测试：
+  - `tests/gui/test_main_v2.py`：`FakeMain`、编辑器双击、顶栏/进度条/课表字号缩放/竖直居中/12 节课、应用至少 3 行、消息卡片、响应式。
+  - `tests/unit/test_messages.py`：消息增删改、时间倒序、MessageManager 多条新增。
+  - `tests/gui/test_settings_saved_hint.py`：保存提示定时器窗口销毁回归。
+  - `tests/unit/test_build_scripts.py`：build.ps1 BOM/编码与打包参数。
+- 测试 `tmp_dir` 用工作区 `.test-tmp`，不要改用系统 `tmp_path`（受限环境会 PermissionError）；`tests/conftest.py` 会把 APPDATA 重定向到 `.pytest-appdata`。
+- **截图不能用 offscreen**（没有中文字体，会 tofu）。必须 `$env:QT_QPA_PLATFORM='windows'`，并把 APPDATA 指向工作区内的临时目录（例如 `.test-tmp\agent-appdata`）**在启动 Python 之前**设置；不要访问用户真实 `%APPDATA%` 来截图。
+- 截图可直接使用 `tests/gui/test_main_v2.py` 的 `FakeMain` 离屏构造 `MainV2`，`setQss(mainpage.qss, app)` + `setQss(v2_main.qss, v2)`，`v2.grab().save(...)`；建议尺寸 1024×640 / 1920×1080 / 3840×2160。临时截图放工作区 `.test-tmp` 或 `docs/ui-v2-shots/` 后删除，不提交临时文件。
+- 这个 agent 的沙盒若运行真实 `main.py` 遇 `unable to open database file`，通常是沙盒读取不到/写不了真实 `%APPDATA%`；用工作区 APPDATA 或显式 `SqliteStore(tmp_path)`，不要为此改生产数据库默认路径。用户本机可正常运行。
+
+### 0.4 构建 / 打包 / 版本
+
+- `build.bat` 只是包装，内部调用：
+  `powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 %*`
+- `build.ps1` 默认版本已经是 **`2.0.0-dev.1`**（commit `3c3f914`），不再依赖 git tag 推断；可显式 `.\build.bat 2.0.0-dev.1`。
+- `installer.iss` 默认 `APPVERSION` 也是 `2.0.0-dev.1`，不需要再传 `/DAPPVERSION`。
+- 普通 PowerShell 里：
+
+```powershell
+cd "C:\Users\elgin\Desktop\widegt 3.2"
+.\build.bat
+& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" installer.iss
+```
+
+- 产物：`build\main.dist\ClassManager.exe`、`build\main.dist\ClassManagerUpdater.exe`、`installer\ClassManager-Setup-2.0.0-dev.1.exe`。`build.ps1` 开头会删除旧 `build` 目录；编译很慢（Nuitka + MSVC，updater 还要单独编译）。
+- Nuitka 编译会写 `%LOCALAPPDATA%\Nuitka` 缓存；在 DSH 的 workspace-write 沙盒里这会 Permission denied（`update-check...json`），且 Nuitka 更新缓存也会写那里。若沙盒无权限，让用户在正常 PowerShell 运行，不要绕过权限；可以设 `NUITKA_UPDATE_CHECK=never` 避免版本检查，但缓存写入仍需要权限。
+- `version.txt` 由 build.ps1 写入并打进包（gitignore），不要手工改；`build/` 和安装包通常不提交仓库。
+- `v2.0.0-dev.1` tag 指向 `282dbe2`（UI 最后修复），其后的 `3c3f914` 只改默认构建/安装版本；**HEAD 不是 tag**。不要未经用户要求移动 tag 或补打 tag。
+
+### 0.5 后续待做 / 仅讨论过、尚未实现
+
+用户问过两个想法，**还没改代码**，做之前先确认需求：
+
+1. **主程序全屏**
+   - `showFullScreen()` 在 Windows 会盖住任务栏（`showMaximized()` 只到任务栏上方）；可加 F11/Esc 切换、记住屏幕，多显示器要指定。
+   - 这是低风险、改动较小的功能；用户尚未确认最终交互。
+2. **顶栏常驻 + 压缩其他窗口**
+   - 仅 `WindowStaysOnTopHint` 不会让 WPS 最大化时避开顶栏，会盖在 WPS 上；真正要“让可用屏幕变小”需要 Windows **AppBar**（`SHAppBarMessage`：ABM_NEW / ABM_QUERYSETPOS / ABM_SETPOS 注册顶部保留条，退出 ABM_REMOVE）。
+   - 顶栏要从主窗口抽成独立 frameless 顶层窗口，才能 AppBar；可复用同一个 bar 控件（主界面嵌入 / 桌面驻留独立）。
+   - **与主程序全屏冲突**：全屏窗口覆盖整个屏幕（含任务栏），AppBar 留白对全屏无效且 z-order 不稳定。建议状态机：班务主界面打开/全屏 → 临时释放 AppBar + `showFullScreen()`；主界面收起/后台 → 退出全屏 + 注册 AppBar；重新打开班务界面再释放。不要把两者同时在同一显示器上启用。
+   - **PowerPoint 真正全屏放映**会忽略 work area，顶栏不能保证保留；可靠做法是窗口放映（“观众自行浏览（窗口）”）、PPT 放第二显示器、或检测全屏放映时临时收起。`WS_EX_TOPMOST` 强压不稳定，不要承诺。
+   - 需要真机测试 WPS / PowerPoint / 希沃白板、多显示器、DPI 缩放、任务栏自动隐藏、Explorer 重启、异常退出清理。用户尚未要求实现。
+
+其它已知可改进点：v1 与新 messages 不同步；应用旧路径提示/重新选择；文档预览 `docs/ui-v2-preview.png` 是跟踪的截图，可能需要按最终 UI 更新（但不要把它当作无人要求的必改项）。
+
+---
+
+> **以下为 2026-10-30 的 v1.0 初稿，仅作历史参考。**
+> 它的“当前项目现状”“3 天路线图”“CSV→SQLite 待迁移”等描述已过期；例如项目早已迁移到 PySide6 + SQLite，当前主线是上面的 v2 UI。目录保留用于回溯原始架构决策，不要再按旧路线图施工。
+
+## 旧文档目录（v1.0 初稿，仅历史参考）
 
 1. [交接目标](#1-交接目标)
 2. [决策摘要](#2-决策摘要)
@@ -891,4 +1028,4 @@ Backup CSV → C:\Users\<user>\AppData\Roaming\ClassManager\backup_csv\20261030_
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | v1.0-draft | 2026-10-30 | 初稿，基于决策 D1–D14 |
-| v1.1 | TBD | 记录实际落地情况与偏差 |
+| v2.0-dev.1-handoff | 2026-12-24 | 在文首新增当前 v2 交接（dev @ 3c3f914，tag v2.0.0-dev.1）；记录 v2 UI 已确认设计、消息数据层、测试/截图/构建方法、全屏与 AppBar 待办；旧 v1.0 初稿降级为历史参考 |
