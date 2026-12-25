@@ -189,6 +189,19 @@ QLabel#v2MsgTitle {
     color: @neutral-900;
     background: transparent;
 }
+QPushButton#v2MsgSize {
+    background: @white;
+    color: @primary;
+    border: 1px solid @v2-line;
+    border-radius: 8px;
+    font-size: @font-body;
+    font-weight: bold;
+    min-width: 44px;
+    min-height: 32px;
+    padding: 5px 6px;
+}
+QPushButton#v2MsgSize:hover { background: @v2-chip; }
+QPushButton#v2MsgSize:disabled { color: @neutral-500; }
 QPushButton#v2MsgAdd {
     background: @primary;
     color: @white;
@@ -202,12 +215,11 @@ QPushButton#v2MsgAdd {
 QPushButton#v2MsgAdd:hover { background: @primary-hover; }
 QFrame#v2MsgCard[pinned="true"] QLabel#v2MsgTitle { color: @primary-deep; }
 QLabel#v2MsgBody {
-    font-size: @font-body;
-    color: @neutral-650;
+    color: @neutral-900;
     background: transparent;
 }
 QLabel#v2MsgMeta {
-    font-size: @font-small;
+    font-size: @font-body;
     color: @neutral-500;
     background: transparent;
 }
@@ -250,7 +262,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
 QWidget#v2Schedule QLabel { color: @white; }
 QWidget#v2Sidebar QWidget { background: transparent; }
 QWidget#v2ScheduleInner, QWidget#v2ScheduleInner > QWidget { background: transparent; }
-QWidget#v2MsgInner, QWidget#v2MsgInner > QWidget { background: transparent; }
+
 QScrollArea#v2ScheduleScroll, QScrollArea#v2MsgScroll,
 QScrollArea#v2ScheduleScroll > QWidget > QWidget,
 QScrollArea#v2MsgScroll > QWidget > QWidget { background: transparent; border: none; }

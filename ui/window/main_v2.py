@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+from html import escape
 from datetime import datetime
 
 from PySide6.QtCore import QFileInfo, QModelIndex, QSize, Qt, QTimer
@@ -36,9 +37,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from config import load_user_settings, school_logo_path
+from config import load_user_settings, save_user_settings, school_logo_path
 
 MAX_COUNTDOWNS_SHOWN = 3
+MESSAGE_SIZES = (14, 17, 20, 24)
 
 
 # ---------------------------------------------------------------- 小工具
@@ -664,10 +666,23 @@ class MainV2(QWidget):
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self.msg_sub)
+        size = load_user_settings().get('message_font_pt', 17)
+        self._message_pt = size if size in MESSAGE_SIZES else 17
+        self.msg_smaller = QPushButton('A−')
+        self.msg_larger = QPushButton('A+')
+        for button, step, name in ((self.msg_smaller, -1, '缩小消息正文'),
+                                   (self.msg_larger, 1, '放大消息正文')):
+            button.setObjectName('v2MsgSize')
+            button.setAccessibleName(name)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, delta=step: self._change_message_size(delta))
+            head.addWidget(button)
+        self._sync_message_buttons()
         head.addWidget(self.msg_add_btn)
         box.addLayout(head)
 
         scroll = QScrollArea()
+        self._msg_scroll = scroll
         scroll.setObjectName('v2MsgScroll')
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1216,6 +1231,26 @@ class MainV2(QWidget):
 
 
     # ---- 消息
+    def _sync_message_buttons(self):
+        self.msg_smaller.setEnabled(self._message_pt > MESSAGE_SIZES[0])
+        self.msg_larger.setEnabled(self._message_pt < MESSAGE_SIZES[-1])
+
+    def _change_message_size(self, delta):
+        index = MESSAGE_SIZES.index(self._message_pt) + delta
+        if not 0 <= index < len(MESSAGE_SIZES):
+            return
+        cfg = load_user_settings()
+        cfg['message_font_pt'] = MESSAGE_SIZES[index]
+        try:
+            save_user_settings(cfg)
+        except OSError as error:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, '保存失败', f'无法保存消息字号：{error}')
+            return
+        self._message_pt = MESSAGE_SIZES[index]
+        self._sync_message_buttons()
+        self._refresh_messages()
+
     def _refresh_messages(self):
         main = self.main
         messages = []
@@ -1242,7 +1277,8 @@ class MainV2(QWidget):
                 items.append((lines[0][:60] if lines else '',
                               '\n'.join(lines[1:]), '', '', None))
 
-        sig = (tuple(items), self.width(), self.height())
+        sig = (tuple(items), self.width(), self.height(), self._message_pt,
+               self._msg_scroll.viewport().width())
         if sig == getattr(self, '_msg_sig', None):
             return
         self._msg_sig = sig
@@ -1251,6 +1287,7 @@ class MainV2(QWidget):
             item = self._msg_box.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         self.msg_sub.setText(f'{len(items)} 条' if items else '暂无')
@@ -1258,15 +1295,20 @@ class MainV2(QWidget):
             card = QFrame()
             card.setObjectName('v2MsgCard')
             v = QVBoxLayout(card)
-            v.setContentsMargins(16, 12, 16, 12)
-            v.setSpacing(6)
+            v.setContentsMargins(18, 14, 18, 14)
+            v.setSpacing(12)
             t = QLabel(title or '（无标题）')
+            t.setTextFormat(Qt.TextFormat.PlainText)
             t.setObjectName('v2MsgTitle')
             t.setWordWrap(True)
             t.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             v.addWidget(t)
             if body:
-                b = QLabel(body[:260])
+                b = QLabel()
+                b.setTextFormat(Qt.TextFormat.RichText)
+                text = escape(body).replace('\n', '<br>')
+                b.setText(f'<div style="line-height:115%; white-space:pre-wrap">{text}</div>')
+                b.setStyleSheet(f'font-size: {self._message_pt}pt;')
                 b.setObjectName('v2MsgBody')
                 b.setWordWrap(True)
                 b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1274,6 +1316,9 @@ class MainV2(QWidget):
             meta = ' · '.join(part for part in (author, when) if part)
             if meta:
                 mlabel = QLabel(meta)
+                mlabel.setTextFormat(Qt.TextFormat.PlainText)
+                mlabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                mlabel.setWordWrap(True)
                 mlabel.setObjectName('v2MsgMeta')
                 mlabel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 v.addWidget(mlabel)
@@ -1287,7 +1332,9 @@ class MainV2(QWidget):
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setWordWrap(True)
             self._msg_box.insertWidget(0, empty)
-        _fit_scroll_content(self._msg_box)
+        # 按实际栏宽计算换行后的高度，避免长通知与下一张卡片重叠。
+        width = self._msg_scroll.viewport().width()
+        self._msg_box.parentWidget().setMinimumHeight(self._msg_box.heightForWidth(width))
 
     # ---- 校徽
     def _refresh_logo(self, force: bool = False):

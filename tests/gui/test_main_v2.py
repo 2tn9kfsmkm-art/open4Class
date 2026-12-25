@@ -383,6 +383,30 @@ class TestLayoutDetails:
         assert any(lbl.text() == '考试通知'
                    for lbl in v2.findChildren(QLabel, 'v2MsgTitle'))
 
+    def test_message_size_persists_and_keeps_full_text(self, v2, monkeypatch, qtbot):
+        from datetime import datetime
+        from core.models import MessageEntry
+        import ui.window.main_v2 as mod
+
+        cfg = {'other': 'preserved'}
+        monkeypatch.setattr(mod, 'load_user_settings', lambda: cfg.copy())
+        monkeypatch.setattr(mod, 'save_user_settings', cfg.update)
+        text = '明天带齐文具。' * 45 + '最后一行 <作业>'
+        v2.main.data['messages'] = [MessageEntry(7, '通知', text, '老师', datetime.now())]
+        v2.refresh()
+        for button, size in [(v2.msg_smaller, 14), (v2.msg_larger, 17),
+                             (v2.msg_larger, 20), (v2.msg_larger, 24)]:
+            button.click()
+            qtbot.wait(10)
+            body = v2._msg_box.itemAt(0).widget().findChild(QLabel, 'v2MsgBody')
+            assert body.font().pointSize() == size
+            assert '最后一行 &lt;作业&gt;' in body.text()
+            assert cfg == {'other': 'preserved', 'message_font_pt': size}
+        assert not v2.msg_larger.isEnabled()
+        reopened = MainV2(v2.main)
+        qtbot.addWidget(reopened)
+        assert not reopened.msg_larger.isEnabled()
+
     def test_random_row_is_compact_single_line(self, v2):
         assert v2._rand_frame.height() <= v2._px(96)
         v2.random_btn.click()
