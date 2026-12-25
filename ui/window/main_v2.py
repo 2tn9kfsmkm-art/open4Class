@@ -475,10 +475,11 @@ class MainV2(QWidget):
         scale = current_font_scale()
         if (width, scale) != getattr(self, '_top_font_key', None):
             self._top_font_key = (width, scale)
-            factor = max(0.72, min(1.30, width / 1920)) * scale
-            sizes = {'Class': 23, 'ClockDate': 16, 'ClockWeek': 16,
-                     'ClockTime': 32, 'ClockSeconds': 22, 'ProgressTitle': 17,
-                     'CdLabel': 14, 'CdValue': 23, 'CdUnit': 14}
+            # pt 字号已由字体 DPI 换算，宽屏不再叠加额外放大。
+            factor = max(0.72, min(1.0, width / 1920)) * scale
+            sizes = {'Class': 21, 'ClockDate': 16, 'ClockWeek': 16,
+                     'ClockTime': 28, 'ClockSeconds': 19, 'ProgressTitle': 17,
+                     'CdLabel': 14, 'CdValue': 21, 'CdUnit': 14}
             self._top_bar.setStyleSheet(''.join(
                 f'QLabel#v2{key} {{ font-size: {size * factor:.1f}pt; }}'
                 for key, size in sizes.items()))
@@ -527,7 +528,7 @@ class MainV2(QWidget):
                                                        max(0, space - 4)))
         row = max(clock.height(), self._top_left.sizeHint().height(),
                   self._top_right.sizeHint().height())
-        self._top_bar.setFixedHeight(max(self._px(70), row + 10 + self.progress.height()))
+        self._top_bar.setFixedHeight(max(self._px(60), row + 10 + self.progress.height()))
 
     def _schedule_font_factor(self) -> float:
         """课表字号随左侧栏宽度缩放：栏越窄字越小，宽屏保持原字号。"""
