@@ -388,13 +388,32 @@ class TestLayoutDetails:
         v2.random_btn.click()
         assert v2.main.opened[-1] == ('random', None)
 
-    def test_duty_grows_beyond_five_rows(self, v2):
-        v2._update_duty_layout(5)
-        five = v2._duty_frame.minimumHeight()
-        v2._update_duty_layout(8)
-        eight = v2._duty_frame.minimumHeight()
-        assert eight > five
-        assert v2._mid_box.stretch(0) > 34
+    @pytest.mark.parametrize('width,height', [(1024, 640), (1920, 1080), (2560, 1515)])
+    def test_middle_positions_survive_duty_changes(self, v2, qtbot, width, height):
+        from config import QSS_DIR
+        from tools.qss2qt import setQss
+        setQss(QSS_DIR + 'v2_main.qss', v2)
+        v2.resize(width, height)
+        positions = set()
+        for count in (2, 5, 6, 7, 2):
+            rows = [f'同学{i} 扫' for i in range(count)]
+            model = PandasQItemModel(data=DataFrame({'x': rows}))
+            v2.main.data['model_onduty_today'] = model
+            v2.main.onduty_tv.setModel(model)
+            v2.refresh()
+            qtbot.wait(20)
+            v2.refresh()
+            qtbot.wait(20)
+            positions.add((v2._app_frame.y(), v2._rand_frame.y()))
+            assert v2._rand_frame.geometry().bottom() < v2._mid.height()
+            assert v2._duty_scroll.verticalScrollBar().maximum() == 0
+            assert v2._duty_box.count() == count
+            last = v2._duty_box.itemAt(count - 1).widget()
+            qtbot.mouseDClick(last, Qt.MouseButton.LeftButton)
+            assert v2.main.opened[-1] == ('onduty', rows[-1])
+            if width == 1024 and count == 7:
+                assert v2._duty_box.itemAt(1).widget().x() > 0
+        assert len(positions) == 1
 
 
 class TestStartMenuAnchor:

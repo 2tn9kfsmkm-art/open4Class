@@ -218,23 +218,6 @@ def _paint_primary_bg(widget):
         f'QWidget#{name} {{ background: {COLORS["primary"]}; }}')
 
 
-def _expand_cards(box: QVBoxLayout):
-    """卡片插入布局后再按真实 sizeHint 抬高最小高度。
-
-    新建 QLabel 在加入可见窗口前 fontMetrics 还没有套上 QSS 字号，
-    此时算出来的最小高度偏小；等插入布局、polish 之后补一次，
-    否则内容多时 QVBox 会把每张卡压到偏小高度，文字重叠。
-    """
-    for index in range(max(0, box.count() - 1)):
-        item = box.itemAt(index)
-        widget = item.widget() if item is not None else None
-        if widget is None:
-            continue
-        widget.ensurePolished()
-        widget.setMinimumHeight(
-            max(widget.minimumHeight(), widget.sizeHint().height()))
-
-
 def _fit_scroll_content(box: QVBoxLayout):
     """让滚动内容的 widget 至少和布局需求一样高，QScrollArea 才不会压缩子项。"""
     body = box.parentWidget()
@@ -242,12 +225,12 @@ def _fit_scroll_content(box: QVBoxLayout):
         body.setMinimumHeight(box.sizeHint().height())
 
 
-def _panel(title: str, sub: str = '', scroll: bool = True) -> tuple[QFrame, QVBoxLayout]:
-    """面板：头部标题 + 独立内容区；内容过高时可滚动。"""
+def _panel(title: str, sub: str, *, grid=False):
+    """固定标题，仅在内容超出面板时独立滚动。"""
     frame = QFrame()
     frame.setObjectName('v2Panel')
     box = QVBoxLayout(frame)
-    box.setContentsMargins(24, 16, 24, 16)
+    box.setContentsMargins(16, 12, 16, 12)
     box.setSpacing(10)
 
     head = QHBoxLayout()
@@ -263,28 +246,24 @@ def _panel(title: str, sub: str = '', scroll: bool = True) -> tuple[QFrame, QVBo
 
     body = QWidget()
     body.setObjectName('v2PanelBody')
-    body_box = QVBoxLayout(body)
+    body_box = QGridLayout(body) if grid else QVBoxLayout(body)
     body_box.setContentsMargins(0, 0, 0, 0)
-    body_box.setSpacing(8)
-    # 让滚动内容按自身最小尺寸撑开，否则 QScrollArea 会把行压扁、文字叠在一起
+    body_box.setSpacing(0)
     body_box.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
-    body_box.addStretch(1)
-
-    if scroll:
-        area = QScrollArea()
-        area.setObjectName('v2PanelScroll')
-        area.setFrameShape(QFrame.Shape.NoFrame)
-        area.setWidgetResizable(True)
-        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        area.setWidget(body)
-        _transparent_scroll(area)
-        _clear_bg(body)
-        box.addWidget(area, 1)
-        from ui.component.touch import enable_touch_scroll
-        enable_touch_scroll(area)
-    else:
-        box.addWidget(body, 1)
-    return frame, body_box
+    if not grid:
+        body_box.addStretch(1)
+    area = QScrollArea()
+    area.setObjectName('v2PanelScroll')
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(body)
+    _transparent_scroll(area)
+    _clear_bg(body)
+    box.addWidget(area, 1)
+    from ui.component.touch import enable_touch_scroll
+    enable_touch_scroll(area)
+    return frame, body_box, area
 
 
 # ---------------------------------------------------------------- 主体
@@ -457,6 +436,14 @@ class MainV2(QWidget):
 
         self._fit_schedule_fonts()
         self._fit_top_bar()
+        # 高 DPI 小窗口用像素限制中栏控件，避免标题和点名按钮挤宽整列。
+        compact = width < 1600 or height < 900
+        self._mid.setStyleSheet("""
+            QLabel#v2PanelTitle, QPushButton#v2Random { font-size: 21px; }
+            QLabel#v2PanelSub, QToolButton#v2App { font-size: 13px; }
+            QPushButton#v2Random { padding: 0 12px; min-height: 32px; }
+            QToolButton#v2App { padding: 0; }
+        """ if compact else "")
         for label in self._app_frame.findChildren(QLabel, 'v2PanelSub'):
             label.setVisible(width >= 1200)
         for label in self.findChildren(QLabel, 'v2PeriodTime'):
@@ -466,7 +453,6 @@ class MainV2(QWidget):
         self._logo_key = None
         self._refresh_apps()
         self._refresh_logo()
-        self._update_duty_layout(getattr(self, '_duty_count', 0))
 
     def _fit_top_bar(self):
         """按两侧各自的可用宽度排版，避免课程或倒计时挤偏时钟。"""
@@ -551,41 +537,6 @@ class MainV2(QWidget):
         self._schedule_head.setFixedHeight(
             max(self._px(32), fm.height() + self._px(14)))
 
-    def _update_duty_layout(self, count: int):
-        """值日至少保留 5 行的高度；超过 5 行按行数增加面板占比。"""
-        count = max(0, int(count))
-        self._duty_count = count
-        if count == 0 or not hasattr(self, '_duty_frame'):
-            return
-        first = self._duty_box.itemAt(0)
-        row = first.widget() if first is not None else None
-        row_h = row.sizeHint().height() if row is not None else self._px(54)
-        row_h = max(row_h, self._px(54))
-        spacing = self._duty_box.spacing()
-        layout = self._duty_frame.layout()
-        head_h = layout.itemAt(0).sizeHint().height() if layout is not None else self._px(36)
-        margins = layout.contentsMargins() if layout is not None else None
-        pad = (margins.top() + margins.bottom()) if margins is not None else self._px(32)
-        # 至少 5 行；超过 5 行时按真实行数撑高（整栏外层滚动兜底）。
-        rows_for_min = max(5, count)
-        base = (head_h + pad + rows_for_min * row_h
-                + max(0, rows_for_min - 1) * spacing)
-        self._duty_frame.setMinimumHeight(base)
-
-        extra = min(8, max(0, count - 5))
-        self._mid_box.setStretch(0, 34 + 6 * extra)
-        self._mid_box.setStretch(1, max(18, 44 - 4 * extra))
-        self._mid_box.setStretch(2, 22)
-        self._fit_mid_height()
-
-    def _fit_mid_height(self):
-        """让外层滚动区知道整栏需要多高（值日 + 应用 + 随机点名）。"""
-        if not hasattr(self, '_mid'):
-            return
-        self._mid_box.activate()
-        self._mid.setMinimumHeight(self._mid_box.sizeHint().height())
-
-    # ------------------------------------------------ 布局：左侧红色导航栏
     def _build_schedule(self, grid: QGridLayout):
         """左侧导航栏：课表（11-12 节可显示）+ 应用 + 校徽，全部在红底上。"""
         wrap = QWidget()
@@ -653,37 +604,21 @@ class MainV2(QWidget):
 
     # ------------------------------------------------ 布局：中左
     def _build_middle(self, grid: QGridLayout):
-        # 中左整栏外层滚动：值日 + 应用 + 随机点名，窗口不够高时整栏滚动
-        outer = QScrollArea()
-        outer.setObjectName('v2MidScroll')
-        outer.setWidgetResizable(True)
-        outer.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        _transparent_scroll(outer)
-        from ui.component.touch import enable_touch_scroll
-        enable_touch_scroll(outer)
-
         mid = QWidget()
         mid.setObjectName('v2MidInner')
         self._mid = mid
         box = QVBoxLayout(mid)
         self._mid_box = box
-        box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(0)
-        box.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
-
-        # 值日生
-        duty_frame, duty_box = _panel('值日生', '今日安排', scroll=False)
-        duty_box.addStretch(1)
-        self._duty_frame = duty_frame
-        self._duty_box = duty_box
-        box.addWidget(duty_frame, 1)
-
-        # 应用：回到原来的位置（值日生下面、随机点名上面）
-        app_frame, app_box = _panel('应用', '双击图标即可启动', scroll=True)
-        app_frame.setObjectName('v2AppPanel')
-        self._app_frame = app_frame
-        self._app_box = app_box
-        box.addWidget(app_frame, 0)
+        box.setContentsMargins(14, 14, 0, 14)
+        box.setSpacing(12)
+        self._duty_frame, self._duty_box, self._duty_scroll = _panel(
+            '值日生', '今日安排', grid=True)
+        self._app_frame, self._app_box, self._app_scroll = _panel(
+            '应用', '双击图标即可启动')
+        self._app_frame.setObjectName('v2AppPanel')
+        # 扣除底部点名区后按固定比例分配，名单变化不移动应用入口。
+        box.addWidget(self._duty_frame, 55)
+        box.addWidget(self._app_frame, 45)
 
         # 随机点名：压成一行，标题 + 按钮
         rand_frame = QFrame()
@@ -693,7 +628,7 @@ class MainV2(QWidget):
                                  QSizePolicy.Policy.Fixed)
         self._rand_frame = rand_frame
         row = QHBoxLayout(rand_frame)
-        row.setContentsMargins(24, 10, 24, 10)
+        row.setContentsMargins(16, 10, 16, 10)
         row.setSpacing(12)
         rand_title = QLabel('随机点名')
         rand_title.setObjectName('v2PanelTitle')
@@ -705,9 +640,8 @@ class MainV2(QWidget):
         row.addWidget(self.random_btn)
         box.addWidget(rand_frame, 0)
 
-        outer.setWidget(mid)
         _clear_bg(mid)
-        grid.addWidget(outer, 1, 1)
+        grid.addWidget(mid, 1, 1)
 
     # ------------------------------------------------ 布局：中右消息
     def _build_messages(self, grid: QGridLayout):
@@ -1073,21 +1007,22 @@ class MainV2(QWidget):
             rows = [str(v).strip() for v in df.iloc[:, 0].tolist()]
         except Exception:                        # noqa: BLE001
             return
-        rows = [r for r in rows if r and r != '暂无值日信息']
-        sig = (tuple(rows), self.width(), self.height())
+        rows = [(i, r) for i, r in enumerate(rows) if r and r != '暂无值日信息']
+        viewport = self._duty_scroll.viewport()
+        height = viewport.height()
+        width = self._duty_scroll.width()
+        sig = (tuple(rows), width, height, self._px(54), self.width(), self.height())
         if sig == getattr(self, '_duty_sig', None):
             return
         self._duty_sig = sig
 
-        # 保留末尾弹簧：count-1 之前的都是内容
-        while self._duty_box.count() > 1:
-            item = self._duty_box.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        while self._duty_box.count():
+            row = self._duty_box.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
 
-        self._duty_rows = []
-        for text in rows:
+        cells = []
+        for source_index, text in rows:
             parts = text.split()
             job, names = (parts[-1], ' '.join(parts[:-1])) if len(parts) > 1 else ('', text)
             row = QFrame()
@@ -1096,7 +1031,7 @@ class MainV2(QWidget):
             row.setSizePolicy(QSizePolicy.Policy.Expanding,
                               QSizePolicy.Policy.Fixed)
             h = QHBoxLayout(row)
-            h.setContentsMargins(10, 5, 12, 5)
+            h.setContentsMargins(0, 5, 0, 5)
             h.setSpacing(10)
             jl = QLabel(job or '·')
             jl.setObjectName('v2Job')
@@ -1107,18 +1042,46 @@ class MainV2(QWidget):
                 lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             row.mouseDoubleClickEvent = (
-                lambda event, row_index=len(self._duty_rows): self._edit_onduty(row_index))
-            self._duty_rows.append(text)
+                lambda event, row_index=source_index: self._edit_onduty(row_index))
             h.addWidget(jl, 0)
             h.addWidget(nl, 1)
-            for lbl in (jl, nl):
-                lbl.ensurePolished()
-            row.setMinimumHeight(
-                max(jl.fontMetrics().height(), nl.fontMetrics().height()) + 12)
-            self._duty_box.insertWidget(self._duty_box.count() - 1, row)
-        _expand_cards(self._duty_box)
-        _fit_scroll_content(self._duty_box)
-        self._update_duty_layout(len(rows))
+            row.setParent(self._duty_box.parentWidget())
+            row.ensurePolished()
+            cells.append(row)
+
+        if not cells:
+            return
+        natural = max(row.sizeHint().height() for row in cells) + 1
+        columns = 2 if natural * len(cells) > height else 1
+        lines = (len(cells) + columns - 1) // columns
+        gap = self._px(14)
+        self._duty_box.setHorizontalSpacing(gap)
+        # 给小屏双列保留姓名宽度，过长的职务和姓名允许折行。
+        cell_w = (viewport.width() - gap * (columns - 1)) // columns
+        compact = natural * lines > height or any(row.sizeHint().width() > cell_w for row in cells)
+        for i, row in enumerate(cells):
+            job, name = row.findChildren(QLabel)
+            if compact:
+                size = max(13, min(32, (cell_w - 30) // 4, (height // lines - 8) * 2 // 3))
+                row.layout().setContentsMargins(0, 2, 0, 2)
+                row.layout().setSpacing(4)
+                for label in (job, name):
+                    label.setStyleSheet(f'font-size: {size}px; min-width: 0; padding: 2px;')
+                job.setMaximumWidth(max(32, cell_w // 2))
+                job.setWordWrap(job.sizeHint().width() > job.maximumWidth())
+                name_width = cell_w - min(job.sizeHint().width(), job.maximumWidth()) - 8
+                name.setWordWrap(name.fontMetrics().horizontalAdvance(name.text()) > name_width)
+            job.setFixedHeight(max(job.sizeHint().height(), job.heightForWidth(job.maximumWidth()) if job.wordWrap() else 0))
+            row.setProperty('divider', i // columns < lines - 1)
+            row.style().unpolish(row)
+            row.style().polish(row)
+            self._duty_box.addWidget(row, i // columns, i % columns, 1, 2 // columns)
+            row.show()
+        row_h = max(row.sizeHint().height() for row in cells)
+        target = max(row_h, min(height // lines, round(row_h * 1.35)))
+        for row in cells:
+            row.setMinimumHeight(target)
+        self._duty_box.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
     def _edit_onduty(self, row: int):
         view = self.main.onduty_tv
@@ -1132,8 +1095,7 @@ class MainV2(QWidget):
     def _app_available_width(self) -> int:
         """按中左栏的布局占比估算可用宽度。
 
-        不能读 _mid/视口宽度：应用网格本身会把内容撑宽，读回来会形成
-        “内容越算越宽 → 第三列被裁掉”的循环；窗口宽度是稳定输入。
+        列数按窗口宽度决定，单元格宽度再扣除实际滚动条占用。
         """
         base = round(self.width() * 0.27)     # 中左栏占比
         return max(160, base - 48)           # 扣掉面板左右边距
@@ -1152,7 +1114,8 @@ class MainV2(QWidget):
         names = [str(v) for v in df.iloc[:, 0].tolist()] if len(df) else []
         paths = [str(v) for v in df.iloc[:, 1].tolist()] if df.shape[1] > 1 else [''] * len(names)
         columns = self._app_columns(names)
-        sig = (tuple(names), tuple(paths), columns)
+        viewport = self._app_scroll.viewport()
+        sig = (tuple(names), tuple(paths), columns, viewport.width(), viewport.height())
         if sig == getattr(self, '_app_sig', None):
             return
         self._app_sig = sig
@@ -1161,6 +1124,7 @@ class MainV2(QWidget):
             item = self._app_box.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
 
         grid_holder = QWidget()
@@ -1168,8 +1132,9 @@ class MainV2(QWidget):
         gh = QGridLayout(grid_holder)
         gh.setContentsMargins(0, 0, 0, 0)
         gh.setSpacing(6)
-        icon_px = max(36, min(64, self._px(56)))
-        available = self._app_available_width()
+        slot = (viewport.height() - 2 * gh.verticalSpacing()) // 3
+        icon_px = max(24, min(64, self._px(56), slot - self._px(30)))
+        available = max(1, viewport.width())
         cell_w = max(
             56, (available - (columns - 1) * gh.horizontalSpacing()) // columns)
         for col in range(columns):
@@ -1183,20 +1148,16 @@ class MainV2(QWidget):
             gh.addWidget(tile, i // columns, i % columns, Qt.AlignmentFlag.AlignTop)
             tiles.append(tile)
         self._app_box.insertWidget(self._app_box.count() - 1, grid_holder)
+        # 前三行始终保留位置，超过三行时仅应用列表滚动。
+        for tile in tiles:
+            tile.ensurePolished()
+            overhead = tile.sizeHint().height() - icon_px
+            size = max(18, min(self._px(56), 64, slot - overhead))
+            tile.setIconSize(QSize(size, size))
+        row_h = max((tile.sizeHint().height() for tile in tiles), default=icon_px)
+        for i in range(3):
+            gh.setRowMinimumHeight(i, max(row_h, min(slot, round(row_h * 1.35))))
         _fit_scroll_content(self._app_box)
-        # 应用区至少保留 3 行图标的高度（即使应用少于 3 行）
-        grid_holder.adjustSize()
-        layout = self._app_frame.layout()
-        margins = layout.contentsMargins()
-        head_h = layout.itemAt(0).sizeHint().height()
-        rows = max(3, (len(names) + columns - 1) // columns if names else 3)
-        row_h = max((tile.sizeHint().height() for tile in tiles), default=0)
-        grid_h = rows * row_h + max(0, rows - 1) * gh.verticalSpacing()
-        desired = (margins.top() + margins.bottom() + head_h
-                   + layout.spacing() + grid_h + 2)
-        self._app_frame.setFixedHeight(
-            max(self._px(160), min(self._px(520), desired)))
-        self._fit_mid_height()
 
     def _launch_app(self, name: str):
         tv = getattr(self.main, 'applink_tv', None)
