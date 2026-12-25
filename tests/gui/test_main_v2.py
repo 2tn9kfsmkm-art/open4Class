@@ -295,14 +295,13 @@ class TestLayoutDetails:
             last.mapTo(inner, QPoint(0, 0)).y() + last.height())
         assert abs(top_gap - bottom_gap) <= 4
 
-    def test_progress_status_is_centered_at_wide_width(self, v2, qtbot):
+    def test_clock_is_centered_at_wide_width(self, v2, qtbot):
         v2.setGeometry(0, 0, 1920, 1080)
         v2._responsive_key = None
         v2._apply_responsive_metrics()
         v2.refresh()
         qtbot.wait(20)
         center = v2.findChild(QWidget, 'v2TopCenter')
-        assert v2._top_center_overlay is True
         assert abs(center.mapTo(v2, center.rect().center()).x()
                    - v2.width() // 2) <= 2
 
@@ -331,13 +330,32 @@ class TestLayoutDetails:
         for label in (v2.class_lbl, v2.clock_date, v2.progress_title):
             assert bar_y < label.mapTo(v2, QPoint(0, 0)).y()
 
-    def test_time_and_week_sit_right_of_progress_text(self, v2, qtbot):
+    @pytest.mark.parametrize('width', [1024, 1280, 1920, 3840])
+    def test_clock_stays_centered_between_groups(self, v2, qtbot, monkeypatch, width):
+        import ui.window.main_v2 as mod
+        monkeypatch.setattr(v2, '_refresh_progress', lambda: None)
+        v2._course_text = ('下一节·物理·还有5分钟', '下一节·物理·5分钟')
+        cfg = {'class_full_name': '高三（8）班', 'countdowns': [
+            {'label': label, 'date': '2028-06-07'} for label in ('高考', '春季学业水平考试')]}
+        monkeypatch.setattr(mod, 'load_user_settings', lambda: cfg)
+        v2.resize(width, 720)
+        v2.refresh()
         qtbot.wait(20)
-        title_x = v2.progress_title.mapTo(v2, QPoint(0, 0)).x()
-        assert v2.clock_time.mapTo(v2, QPoint(0, 0)).x() > title_x
-        assert v2.clock_week.mapTo(v2, QPoint(0, 0)).x() > title_x
-        # 日期仍在左侧，不在中间状态组里
-        assert v2.clock_date.mapTo(v2, QPoint(0, 0)).x() < title_x
+        center = v2._top_center_widget
+        assert abs(center.mapTo(v2, center.rect().center()).x() - width // 2) <= 2
+        labels = [v2.class_lbl, v2.clock_date, v2.clock_week, v2.clock_time,
+                  v2.clock_seconds, v2.progress_title]
+        labels.extend(v2._cd_box.itemAt(i).widget() for i in range(v2._cd_box.count()))
+        end = 0
+        for label in labels:
+            if label.isVisible():
+                x = label.mapTo(v2, QPoint()).x()
+                assert x >= end
+                end = x + label.width()
+        assert end <= width
+        assert v2._cd_box.itemAt(0).widget().isVisible()
+        if width == 1024:
+            assert not v2._cd_box.itemAt(1).widget().isVisible()
 
     def test_app_panel_reserves_three_rows(self, v2):
         tiles = v2.findChildren(QToolButton)
@@ -467,14 +485,19 @@ class TestProgressBar:
         v2_times = [('08:00', '08:40'), ('08:50', '09:30')]
         return v2_times
 
-    def test_break_shows_break_not_empty(self, v2, monkeypatch):
+    def test_remaining_minutes(self, v2, monkeypatch):
+        self._freeze_time(monkeypatch, 8, 28)
+        v2._refresh_progress()
+        assert v2.progress_title.text() == '语文·剩12分钟'
+
+    def test_break_shows_next_subject(self, v2, monkeypatch):
         times = self._freeze_time(monkeypatch, 8, 45)
         v2.main._today_lesson_times = lambda: times
         v2.main._today_courses = lambda: ['语文', '数学']
 
         v2._refresh_progress()
 
-        assert v2.progress_title.text() == '课间'
+        assert v2.progress_title.text() == '下一节·数学·还有5分钟'
         assert not v2.progress_time.isVisible()
         assert not v2.next_pill.isVisible()
         assert 45 <= v2.progress.value() <= 55       # 08:40–08:50 已过一半
@@ -503,9 +526,11 @@ class TestProgressBar:
     def test_date_time_week_share_one_line(self, v2, monkeypatch):
         self._freeze_time(monkeypatch, 12, 30)
         v2._refresh_clock()
-        assert v2.clock_date.text() == '2026年12月08日'
+        assert v2.clock_date.text() == '12月8日'
         assert '\n' not in v2.clock_date.text()
-        assert v2.clock_week.text() == '周二'
+        assert v2.clock_week.text() == '星期二'
+        assert v2.clock_time.text() == '12:30'
+        assert v2.clock_seconds.text() == ':00'
 
 
 class TestSettingsLiveRefresh:

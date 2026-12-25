@@ -51,7 +51,13 @@ QLabel#v2Class {
     color: @primary;
     background: transparent;
 }
-QLabel#v2ClockDate, QLabel#v2ClockTime, QLabel#v2ClockWeek {
+QLabel#v2ClockTime, QLabel#v2ClockSeconds {
+    font-family: "Segoe UI";
+    font-weight: bold;
+    color: @neutral-900;
+    background: transparent;
+}
+QLabel#v2ClockDate, QLabel#v2ClockWeek {
     font-size: @font-h2;
     font-weight: normal;
     color: @neutral-800;
