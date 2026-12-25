@@ -223,6 +223,30 @@ class TestLayoutDetails:
         # 校徽在校徽容器里、位于左栏
         assert v2.sidebar.isAncestorOf(v2.logo_lbl)
 
+    @pytest.mark.parametrize('width,height', [
+        (1024, 640), (1280, 720), (1536, 864), (1920, 1080), (3840, 2160),
+    ])
+    def test_schedule_adapts_to_period_count(self, v2, qtbot, width, height):
+        v2.resize(width, height)
+        scroll = v2._schedule_scroll
+        for count in (6, 11, 2):
+            courses = ['语文'] * (count - 1) + ['晚自习']
+            v2.main.data['model_classlist_today'] = PandasQItemModel(
+                data=DataFrame({'x': courses}))
+            v2.refresh()
+            qtbot.wait(20)
+            v2.refresh()
+            cards = _schedule_cards(v2)
+            assert len(cards) == count
+            assert scroll.verticalScrollBar().maximum() == 0
+            names = [card.findChild(QLabel, 'v2PeriodName') for card in cards]
+            assert len({name.x() for name in names}) == 1
+            assert all(name.height() >= name.sizeHint().height() for name in names)
+            if count == 6:
+                font = names[0].font().pointSizeF()
+            else:
+                assert names[0].font().pointSizeF() == font
+
     def test_twelve_schedule_periods_fit_at_1080p(self, v2):
         from PySide6.QtWidgets import QScrollArea
 

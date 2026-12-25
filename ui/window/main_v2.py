@@ -589,6 +589,7 @@ class MainV2(QWidget):
 
         scroll = QScrollArea()
         scroll.setObjectName('v2ScheduleScroll')
+        self._schedule_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setSizePolicy(QSizePolicy.Policy.Expanding,
                              QSizePolicy.Policy.Expanding)
@@ -911,8 +912,10 @@ class MainV2(QWidget):
         current_slot = current[0] if current else None
         current_text = COLORS['primary-deep']
 
+        available = self._schedule_scroll.viewport().height()
+        factor = self._schedule_font_factor()
         sig = (tuple(courses), tuple(map(str, times)), current_slot,
-               self.width(), self.height())
+               factor, available, current_text)
         if sig == self._signature:
             return
         self._signature = sig
@@ -921,11 +924,12 @@ class MainV2(QWidget):
             item = self._schedule_box.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
         self._schedule_box.addStretch(1)
         self._schedule_box.insertStretch(0, 1)
 
-        factor = self._schedule_font_factor()
+        cards = []
         idx_pt = 11 * factor
         name_pt = 20 * factor
         for i, course in enumerate(courses):
@@ -971,17 +975,54 @@ class MainV2(QWidget):
                     f' font-size: {size_pt:.1f}pt;')
             v.addWidget(idx, 0)
             v.addWidget(name, 0)
-            for lbl in (idx, name):
-                lbl.ensurePolished()
-            frame.setMinimumHeight(
-                sum(lbl.fontMetrics().height() for lbl in (idx, name))
-                + v.spacing() + 8)
             # 点击时才从当前 model 取索引；模型在保存后会被替换，不能缓存旧索引。
             frame.mouseDoubleClickEvent = (
                 lambda event, slot=i: self._edit_classlist(slot))
             self._schedule_box.insertWidget(self._schedule_box.count() - 1, frame)
-        _expand_cards(self._schedule_box)
+            frame.show()
+            for lbl in (idx, name):
+                lbl.ensurePolished()
+            cards.append((frame, idx, name))
+        self._fit_period_cards(cards, available)
         _fit_scroll_content(self._schedule_box)
+        self._schedule_box.activate()
+
+    def _fit_period_cards(self, cards, available):
+        """先收紧两行卡片，放不下再统一改为单行。字号只跟随栏宽。"""
+        count = len(cards)
+        if not count:
+            return
+        heights = [(idx.sizeHint().height(), name.sizeHint().height())
+                   for _, idx, name in cards]
+        stacked = max(a + b for a, b in heights) + 1
+        # 每张卡至少保留上下各 2px 和两侧边框，避免字形贴边。
+        margin, gap = 4, 2
+        budget = available - 2 * margin - (count - 1) * gap
+        compact = budget < count * (stacked + 6)
+        content = max(max(pair) for pair in heights) if compact else stacked
+        minimum = content + 6
+        spare = max(0, budget - count * minimum)
+        # 先恢复正常边距与间距，再有限度地放宽，剩余空间由上下弹簧平分。
+        margin += min(6, spare // 2)
+        spare -= 2 * (margin - 4)
+        gap += min(6, spare // max(1, count - 1))
+        room = (available - 2 * margin - (count - 1) * gap) // count
+        height = max(minimum, min(room, round((content + 10) * 1.3)))
+        self._schedule_box.setContentsMargins(12, margin, 12, margin)
+        self._schedule_box.setSpacing(gap)
+        if compact:
+            index_width = max(idx.sizeHint().width() for _, idx, _ in cards)
+        for frame, idx, name in cards:
+            layout = frame.layout()
+            if compact:
+                idx.setFixedWidth(index_width)
+                layout.setDirection(QVBoxLayout.Direction.LeftToRight)
+                layout.setSpacing(6)
+                layout.setStretch(1, 1)
+            padding = (height - content - 2) // 2
+            layout.setContentsMargins(8 if compact else 12, padding,
+                                      8 if compact else 12, padding)
+            frame.setFixedHeight(height)
 
     def _edit_classlist(self, slot: int):
         view = self.main.classlist_tv
