@@ -1657,7 +1657,7 @@ class ScheduleWidget(SettingsWidgetBase):
         from ui.component.schedule_editor import ScheduleEditor
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel('每节课的起止时间；表头切换星期，五天可不同。'))
+        layout.addWidget(QLabel('选择星期，点击时间后滑动选择小时和分钟。'))
         self.editor = ScheduleEditor()
         layout.addWidget(self.editor, 1)
 
@@ -2044,7 +2044,7 @@ class SettingsDialog(QDialog):
     def _schedule_signature(widget) -> tuple:
         """作息页的数据指纹：只看五个工作日的时间数据。
 
-        通用控件快照会把 ScheduleEditor 切星期时重建的单元格 QComboBox、
+        通用控件快照会把 ScheduleEditor 切星期时重建的时间控件、
         下拉弹层的 view 以及被替换下来的旧控件全部算进去，所以"只看不
         改"也会判脏。这里改用 ScheduleEditor.collect() 的规范化数据：
         固定周一~周五的顺序，每行转成 (开始, 结束) 字符串，不包含当前

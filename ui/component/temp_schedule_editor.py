@@ -12,10 +12,11 @@
 from PySide6.QtCore import QEvent, QTime, Qt
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-    QStyle, QStyleOptionSpinBox, QTimeEdit, QVBoxLayout, QWidget,
+    QStyle, QVBoxLayout, QWidget,
 )
 
 from core.schedule import DEFAULT_LESSON_TIMES
+from ui.component.time_picker import ScheduleTimeEdit
 
 SLOT_MINUTES = 40                 # 新增一节默认的时长（分钟）
 _MAX_SLOT_MINUTES = 180           # 上一节时长离谱时不照抄，退回默认 40 分钟
@@ -26,46 +27,11 @@ ROW_SPACING = 6                   # 一行内 label/时间/波浪号的间距
 # 侧栏可以在“所需宽度”之外再宽一点（看起来不那么挤），但绝不无限 Expand：
 # 窗口拉大时多出来的宽度应该给表格。
 SIDE_WIDTH_EXTRA = 100
-# QTimeEdit 文本之外的兜底内边距（边框/箭头与文字之间）
-_TIME_EDIT_PADDING = 8
 
 
-def _spin_button_width(edit: QTimeEdit) -> int:
-    """QTimeEdit 右侧 spin 按钮宽度（随样式/DPI 变化）。
-
-    Qt6 没有 ``PM_SpinBoxButtonWidth``，这里用子控件矩形量；特殊样式取不到
-    时退回“sizeHint 里文本之外的宽度”（按钮 + 边框 + 内边距的合计）。
-    """
-    try:
-        option = QStyleOptionSpinBox()
-        edit.initStyleOption(option)
-        rect = edit.style().subControlRect(
-            QStyle.ComplexControl.CC_SpinBox, option,
-            QStyle.SubControl.SC_SpinBoxUp, edit)
-        if rect.width() > 0:
-            return rect.width()
-    except Exception:                           # noqa: BLE001 - 少数样式不支持
-        pass
-    return max(0, edit.sizeHint().width()
-               - edit.fontMetrics().horizontalAdvance('00:00'))
-
-
-def time_edit_min_width(edit: QTimeEdit) -> int:
-    """完整显示 ``HH:mm`` 所需的最小宽度（随当前字体动态计算）。
-
-    组成：``00:00`` 文本 + 左右两个 spin 按钮 + 边框/内边距；再与控件自身的
-    ``sizeHint`` 取大值（不同平台样式会自带额外边距）。高 DPI / 大字体下
-    sizeHint 和文本宽度都会变大，所以不能写死像素值。
-    """
+def time_edit_min_width(edit: ScheduleTimeEdit) -> int:
     edit.ensurePolished()
-    fm = edit.fontMetrics()
-    style = edit.style()
-    text = fm.horizontalAdvance('00:00')
-    frame = style.pixelMetric(
-        QStyle.PixelMetric.PM_SpinBoxFrameWidth, None, edit)
-    needed = (text + 2 * _spin_button_width(edit) + 2 * frame
-              + _TIME_EDIT_PADDING)
-    return max(needed, edit.sizeHint().width())
+    return max(edit.fontMetrics().horizontalAdvance('00:00') + 32, edit.sizeHint().width())
 
 
 def _parse_hhmm(value) -> QTime:
@@ -126,10 +92,10 @@ class TempScheduleEditor(QWidget):
     def __init__(self, parent=None, rows: int = 8):
         super().__init__(parent)
         self._original: list[tuple[str, str]] = []
-        self._rows: list[tuple[QTimeEdit, QTimeEdit]] = []
+        self._rows: list[tuple[ScheduleTimeEdit, ScheduleTimeEdit]] = []
         self._row_widgets: list[QWidget] = []
         self._row_labels: list[QLabel] = []
-        self._scratch_edit: QTimeEdit | None = None
+        self._scratch_edit: ScheduleTimeEdit | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 8, 0)
@@ -206,13 +172,12 @@ class TempScheduleEditor(QWidget):
         return hint
 
     def _time_min_width(self) -> int:
-        """当前字体下 QTimeEdit 的最小宽度（没有行时用一份临时控件量）。"""
+        """当前字体下 ScheduleTimeEdit 的最小宽度（没有行时用一份临时控件量）。"""
         if self._rows:
             return max(time_edit_min_width(start)
                        for start, _ in self._rows)
         if self._scratch_edit is None:
-            self._scratch_edit = QTimeEdit(self)
-            self._scratch_edit.setDisplayFormat('HH:mm')
+            self._scratch_edit = ScheduleTimeEdit('', self)
             self._scratch_edit.hide()       # 只用于量尺寸，绝不能出现在面板上
         self._scratch_edit.setFont(self.font())
         return time_edit_min_width(self._scratch_edit)
@@ -238,9 +203,9 @@ class TempScheduleEditor(QWidget):
                 + content.left() + content.right() + scrollbar + 4)
 
     def _apply_dynamic_width(self) -> None:
-        """按当前字体重算 QTimeEdit/每行/整个侧栏的宽度。
+        """按当前字体重算 ScheduleTimeEdit/每行/整个侧栏的宽度。
 
-        - QTimeEdit 最小宽度 = 完整显示 ``HH:mm``（文本 + spin 按钮 + 内边距）；
+        - ScheduleTimeEdit 最小宽度 = 完整显示 ``HH:mm``（文本 + 内边距）；
         - 侧栏最小宽度 = 最大一行所需宽度 + 滚动条/边距；
         - 侧栏最大宽度 = 最小宽度 + 一点余量（不无限 Expand，多余宽度给表格）。
         字体变化（高 DPI / 系统字号）时由 :meth:`changeEvent` /
@@ -259,10 +224,10 @@ class TempScheduleEditor(QWidget):
         for start_edit, end_edit in self._rows:
             start_edit.setMinimumWidth(time_width)
             end_edit.setMinimumWidth(time_width)
+        label_width = max([LABEL_MIN_WIDTH] + [
+            self.fontMetrics().horizontalAdvance(label.text()) for label in self._row_labels])
         for label in self._row_labels:
-            label.setMinimumWidth(
-                max(LABEL_MIN_WIDTH, self.fontMetrics().horizontalAdvance(
-                    label.text())))
+            label.setFixedWidth(label_width)
         needed = self._row_required_width() + self._chrome_width()
         self.setMinimumWidth(needed)
         self.setMaximumWidth(needed + SIDE_WIDTH_EXTRA)
@@ -290,28 +255,23 @@ class TempScheduleEditor(QWidget):
         label.setFont(self.font())
         label.setMinimumWidth(max(
             LABEL_MIN_WIDTH, self.fontMetrics().horizontalAdvance(text)))
-        start_edit = self._make_time_edit(start, row)
-        end_edit = self._make_time_edit(end, row)
+        start_edit = self._make_time_edit(start, row, text + '开始时间')
+        end_edit = self._make_time_edit(end, row, text + '结束时间')
 
         line.addWidget(label)
-        line.addWidget(start_edit)
+        line.addWidget(start_edit, 1)
         line.addWidget(QLabel('~', row))
-        line.addWidget(end_edit)
-        line.addStretch(1)
+        line.addWidget(end_edit, 1)
 
         self._rows_layout.insertWidget(self._rows_layout.count() - 1, row)
         self._rows.append((start_edit, end_edit))
         self._row_widgets.append(row)
         self._row_labels.append(label)
 
-    def _make_time_edit(self, value, parent=None) -> QTimeEdit:
-        edit = QTimeEdit(parent)
+    def _make_time_edit(self, value, parent, title) -> ScheduleTimeEdit:
+        edit = ScheduleTimeEdit(title, parent)
         edit.setFont(self.font())
-        edit.setDisplayFormat('HH:mm')
         edit.setTime(_parse_hhmm(value))
-        edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # 按当前字体算“00:00 + 两个 spin 按钮 + 内边距”，保证分钟不被裁掉；
-        # 字体变大（高 DPI）时会由 _apply_dynamic_width 重新调大。
         edit.setMinimumWidth(time_edit_min_width(edit))
         return edit
 
@@ -336,8 +296,8 @@ class TempScheduleEditor(QWidget):
     def row_count(self) -> int:
         return len(self._rows)
 
-    def time_edits(self, index: int) -> tuple[QTimeEdit, QTimeEdit]:
-        """第 ``index`` 节的 ``(开始 QTimeEdit, 结束 QTimeEdit)``。"""
+    def time_edits(self, index: int) -> tuple[ScheduleTimeEdit, ScheduleTimeEdit]:
+        """第 ``index`` 节的 ``(开始 ScheduleTimeEdit, 结束 ScheduleTimeEdit)``。"""
         return self._rows[index]
 
     def _values(self) -> list[tuple[str, str]]:

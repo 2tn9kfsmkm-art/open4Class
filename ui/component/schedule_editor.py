@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from config import CLASS_WEEKDAYS, DEFAULT_CLASS_ROWS
+from ui.component.time_picker import ScheduleTimeEdit
 
 
 class ScheduleEditor(QWidget):
@@ -39,10 +40,10 @@ class ScheduleEditor(QWidget):
         top.addStretch(1)
         lay.addLayout(top)
 
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(
-            ['开始 时', '开始 分', '结束 时', '结束 分'])
-        self.table.verticalHeader().setDefaultSectionSize(38)
+            ['开始时间', '结束时间'])
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -62,14 +63,6 @@ class ScheduleEditor(QWidget):
         self._render()
 
     # ---------- 单元格 ----------
-    @staticmethod
-    def _combo(values, current):
-        cb = QComboBox()
-        cb.addItems([f'{v:02d}' for v in values])
-        cb.setCurrentText(f'{current:02d}')
-        cb.setMinimumHeight(32)
-        return cb
-
     def _render(self):
         rows = self._days[self._current] or [
             (7, 40, 8, 20) for _ in range(self._default_rows)]
@@ -77,11 +70,14 @@ class ScheduleEditor(QWidget):
         self._loading = True
         self.table.setRowCount(len(rows))
         for r, (sh, sm, eh, em) in enumerate(rows):
-            self.table.setCellWidget(r, 0, self._combo(range(24), sh))
-            self.table.setCellWidget(r, 1, self._combo(range(60), sm))
-            self.table.setCellWidget(r, 2, self._combo(range(24), eh))
-            self.table.setCellWidget(r, 3, self._combo(range(60), em))
-        self.table.setMinimumHeight(38 * len(rows) + 44)
+            for col, (name, hour, minute) in enumerate((
+                    ('开始时间', sh, sm), ('结束时间', eh, em))):
+                edit = ScheduleTimeEdit(f'{self.day_cb.currentText()} 第 {r + 1} 节{name}', self.table)
+                edit.setTime(QTime(hour, minute))
+                self.table.setCellWidget(r, col, edit)
+        self.table.resizeRowsToContents()
+        self.table.setMinimumHeight(self.table.verticalHeader().length()
+                                    + self.table.horizontalHeader().sizeHint().height() + 4)
         self._loading = False
 
     def _save_current(self):
@@ -89,10 +85,9 @@ class ScheduleEditor(QWidget):
             return
         rows = []
         for r in range(self.table.rowCount()):
-            cbs = [self.table.cellWidget(r, c) for c in range(4)]
-            if any(cb is None for cb in cbs):
-                continue
-            rows.append(tuple(int(cb.currentText()) for cb in cbs))
+            start = self.table.cellWidget(r, 0).time()
+            end = self.table.cellWidget(r, 1).time()
+            rows.append((start.hour(), start.minute(), end.hour(), end.minute()))
         if rows:
             self._days[self._current] = rows
 

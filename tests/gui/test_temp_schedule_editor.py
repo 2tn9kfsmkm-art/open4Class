@@ -19,7 +19,7 @@ from pandas import DataFrame
 from PySide6.QtCore import QTime
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QApplication, QStyle, QStyleOptionSpinBox, QTableView, QWidget,
+    QApplication, QTableView, QWidget,
 )
 
 from core import reminder as R
@@ -231,29 +231,9 @@ BIG_FONTS = [
 ]
 
 
-def _spin_button_width(edit):
-    """QTimeEdit 右侧 spin 按钮宽度（跟随控件样式/DPI，测试侧独立测量）。"""
-    try:
-        option = QStyleOptionSpinBox()
-        edit.initStyleOption(option)
-        rect = edit.style().subControlRect(
-            QStyle.ComplexControl.CC_SpinBox, option,
-            QStyle.SubControl.SC_SpinBoxUp, edit)
-        if rect.width() > 0:
-            return rect.width()
-    except Exception:                           # noqa: BLE001 - 特殊样式
-        pass
-    return max(0, edit.sizeHint().width()
-               - edit.fontMetrics().horizontalAdvance('00:00'))
-
-
 def _assert_time_edit_shows_hhmm(edit, where=''):
-    """QTimeEdit 必须容纳 "00:00" 文本 + 两个 spin 按钮，且不小于 sizeHint。"""
-    text = edit.fontMetrics().horizontalAdvance('00:00')
-    buttons = 2 * _spin_button_width(edit)
-    assert edit.minimumWidth() >= text + buttons, (
-        f'{where} 时间控件最小宽度不够：{edit.minimumWidth()} < '
-        f'文本 {text} + 按钮 {buttons}')
+    assert edit.text() == edit.time().toString('HH:mm')
+    assert edit.minimumWidth() >= edit.fontMetrics().horizontalAdvance('00:00') + 16
     assert edit.minimumWidth() >= edit.sizeHint().width(), (
         f'{where} 时间控件最小宽度小于 sizeHint')
     assert edit.width() >= edit.minimumWidth(), (
@@ -299,7 +279,7 @@ def _assert_geometry_sane(dialog, side, where=''):
     assert side.maximumWidth() - side.minimumWidth() <= 200, (
         f'{where} 侧栏 max-min 余量过大')
 
-    # 2) 每个 QTimeEdit 都完整显示 HH:mm
+    # 2) 每个 时间按钮 都完整显示 HH:mm
     for index in range(side.row_count()):
         start, end = side.time_edits(index)
         _assert_time_edit_shows_hhmm(start, f'{where} 第{index + 1}节开始')
@@ -317,9 +297,9 @@ def _assert_geometry_sane(dialog, side, where=''):
 
 
 class TestSideWidgetGeometry:
-    """拉大整窗时：侧栏不膨胀、QTimeEdit 完整显示 HH:mm、表格/按钮不重叠。
+    """拉大整窗时：侧栏不膨胀、时间按钮 完整显示 HH:mm、表格/按钮不重叠。
 
-    用户场景：1141 宽时侧栏曾膨胀到 898、表格固定 129，QTimeEdit 只剩
+    用户场景：1141 宽时侧栏曾膨胀到 898、表格固定 129，时间按钮 只剩
     "08"。这里在初始 / 1141x768 / 1600x900 三档做几何断言。
     """
 
@@ -399,7 +379,7 @@ class TestSideWidgetGeometry:
 
 
 class TestDynamicFontWidth:
-    """task-11：高 DPI / 大字体下，侧栏与 QTimeEdit 必须按字体动态加宽。"""
+    """task-11：高 DPI / 大字体下，侧栏与 时间按钮 必须按字体动态加宽。"""
 
     @pytest.mark.parametrize('font', BIG_FONTS)
     def test_panel_widths_follow_font(self, qtbot, font):

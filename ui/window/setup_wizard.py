@@ -13,7 +13,6 @@ from pandas import DataFrame, read_csv
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QPixmap, QColor
 from PySide6.QtWidgets import (
-    QTimeEdit,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -481,7 +480,7 @@ class SchedulePage(_Page):
     """作息时间：与课程表共用 ScheduleEditor，节数跟着课表走。"""
 
     title = "作息时间"
-    subtitle = ("表头选星期，分别选时、分（精确到 1 分钟）。\n"
+    subtitle = ("选好星期后，点击开始或结束时间，滑动选择小时和分钟。\n"
                 "节数默认与上一页的课程表一致，可再增减。")
 
     def __init__(self, wizard):

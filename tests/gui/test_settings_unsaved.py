@@ -203,9 +203,9 @@ class TestScheduleDirtyDetection:
         qtbot.wait(10)
         assert '作息' not in dialog.dirty_tabs()  # 只是切到周二
 
-        combo = editor.table.cellWidget(0, 0)
-        original = combo.currentText()
-        combo.setCurrentText('23' if original != '23' else '22')
+        field = editor.table.cellWidget(0, 0)
+        original = field.time()
+        field.setTime(original.addSecs(60))
         assert '作息' in dialog.dirty_tabs()
 
         editor.day_cb.setCurrentIndex(0)         # 切回周一：改动仍在
@@ -219,16 +219,16 @@ class TestScheduleDirtyDetection:
         editor = dialog.schedule_widget.editor
         editor.day_cb.setCurrentIndex(1)         # 周二
         qtbot.wait(10)
-        combo = editor.table.cellWidget(0, 0)
-        original = combo.currentText()
-        combo.setCurrentText('23' if original != '23' else '22')
+        field = editor.table.cellWidget(0, 0)
+        original = field.time()
+        field.setTime(original.addSecs(60))
         assert '作息' in dialog.dirty_tabs()
 
         editor.day_cb.setCurrentIndex(0)         # 切走再切回来恢复原值
         qtbot.wait(10)
         editor.day_cb.setCurrentIndex(1)
         qtbot.wait(10)
-        editor.table.cellWidget(0, 0).setCurrentText(original)
+        editor.table.cellWidget(0, 0).setTime(original)
         assert dialog.dirty_tabs() == []
         forget_edits(dialog)
 
