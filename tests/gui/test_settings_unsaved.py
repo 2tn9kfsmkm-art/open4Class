@@ -67,6 +67,15 @@ def pristine_schedule_dialog(qtbot, monkeypatch):
     dlg.close()
 
 
+def test_navigation_tracks_programmatic_tab_changes(dialog):
+    assert dialog.navigation.currentItem().text() == '通用'
+    for row in range(dialog.navigation.count()):
+        dialog.navigation.setCurrentRow(row)
+        assert dialog.navigation.item(row).text() == dialog.tabs.tabText(dialog.tabs.currentIndex())
+    dialog.tabs.setCurrentIndex(1)
+    assert dialog.navigation.currentItem().text() == dialog.page_title.text() == '名单'
+
+
 class TestDirtyDetection:
     def test_fresh_dialog_has_no_pending(self, dialog):
         assert dialog.dirty_tabs() == []

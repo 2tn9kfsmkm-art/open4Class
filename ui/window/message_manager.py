@@ -6,7 +6,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QDateTime, Qt
 from PySide6.QtWidgets import (
-    QDateTimeEdit, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDateTimeEdit, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -20,41 +20,48 @@ class MessageManager(QDialog):
     def __init__(self, parent=None, message_id: int | None = None):
         super().__init__(parent)
         self.setWindowTitle('消息管理')
-        self.resize(1040, 700)
+        screen = self.screen().availableGeometry()
+        self.resize(min(int(screen.width() * .88), max(1040, int(screen.width() * .62))),
+                    min(int(screen.height() * .86), max(700, int(screen.height() * .68))))
         self._current_id = None
         self._loading = False
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(16)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
         # ---- 左：列表 ----
         left = QWidget()
-        left.setFixedWidth(330)
+        left.setObjectName('auxSidebar')
+        left.setFixedWidth(min(460, max(260, self.width() // 3)))
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setContentsMargins(16, 20, 16, 16)
         lv.setSpacing(8)
-        lv.addWidget(QLabel('消息列表'))
+        heading = QLabel('消息列表')
+        heading.setObjectName('auxHeading')
+        row = QHBoxLayout()
+        row.addWidget(heading, 1)
+        lv.addLayout(row)
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._on_selected)
+        self.list.setObjectName('auxNavigation')
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lv.addWidget(self.list, 1)
-        row = QHBoxLayout()
         self.new_btn = QPushButton('＋ 新建')
         self.del_btn = QPushButton('删除')
+        self.del_btn.setProperty('danger', True)
         self.new_btn.clicked.connect(self.new_message)
         self.del_btn.clicked.connect(self.delete_message)
         row.addWidget(self.new_btn)
-        row.addWidget(self.del_btn)
-        row.addStretch(1)
-        lv.addLayout(row)
+        self.del_btn.setProperty('danger', True)
         root.addWidget(left)
 
         # ---- 右：编辑 ----
         right = QWidget()
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setContentsMargins(24, 20, 24, 20)
         rv.setSpacing(10)
-        form = QFormLayout()
+        form = QGridLayout()
         form.setSpacing(10)
         self.title_edit = QLineEdit()
         self.title_edit.setPlaceholderText('消息标题')
@@ -63,9 +70,13 @@ class MessageManager(QDialog):
         self.time_edit = QDateTimeEdit()
         self.time_edit.setCalendarPopup(True)
         self.time_edit.setDisplayFormat('yyyy-MM-dd HH:mm')
-        form.addRow('标题', self.title_edit)
-        form.addRow('发布者', self.author_edit)
-        form.addRow('时间', self.time_edit)
+        form.addWidget(QLabel('标题'), 0, 0)
+        form.addWidget(self.title_edit, 1, 0, 1, 2)
+        form.addWidget(QLabel('发布者'), 2, 0)
+        form.addWidget(QLabel('发布时间'), 2, 1)
+        form.addWidget(self.author_edit, 3, 0)
+        form.addWidget(self.time_edit, 3, 1)
+        form.setColumnStretch(0, 1)
         rv.addLayout(form)
 
         rv.addWidget(QLabel('内容'))
@@ -75,13 +86,15 @@ class MessageManager(QDialog):
         rv.addWidget(self.body_edit, 1)
 
         actions = QHBoxLayout()
+        actions.addWidget(self.del_btn)
         actions.addStretch(1)
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         self.close_btn = QPushButton('关闭')
         self.save_btn.clicked.connect(self.save_message)
         self.close_btn.clicked.connect(self.accept)
-        actions.addWidget(self.save_btn)
         actions.addWidget(self.close_btn)
+        actions.addWidget(self.save_btn)
         rv.addLayout(actions)
         root.addWidget(right, 1)
 

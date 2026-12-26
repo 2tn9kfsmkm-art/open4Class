@@ -134,6 +134,7 @@ class UpdateDialog(QDialog):
         self.later_btn = QPushButton('稍后')
         self.page_btn = QPushButton('打开发布页')
         self.install_btn = QPushButton('下载并自动安装')
+        self.install_btn.setProperty('primary', True)
         self.install_btn.setDefault(True)
         for btn in (self.later_btn, self.page_btn, self.install_btn):
             row.addWidget(btn)

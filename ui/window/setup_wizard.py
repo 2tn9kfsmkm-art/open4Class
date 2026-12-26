@@ -161,7 +161,7 @@ class WelcomePage(_Page):
         layout.setSpacing(8)
 
         head = QLabel('已经有传输账号？')
-        head.setStyleSheet('font-size: 12pt; font-weight: bold; color: #9b0d14;')
+        head.setObjectName('auxHeading')
         layout.addWidget(head)
 
         desc = QLabel(
@@ -282,9 +282,10 @@ class ClassInfoPage(_Page):
         self._refresh_logo_preview()
 
     def _paint_theme_btn(self, color: str):
+        from ui.tokens import contrast_ink
         self.theme_btn.setText(color.upper())
         self.theme_btn.setStyleSheet(
-            f'QPushButton {{ background-color: {color}; color: white;'
+            f'QPushButton {{ background-color: {color}; color: {contrast_ink(color)};'
             f' border: none; border-radius: 4px; padding: 4px 14px; }}')
 
     def _choose_theme(self):
@@ -862,7 +863,7 @@ class SetupWizard(QDialog):
         # 左侧步骤条
         self.step_panel = QWidget()
         self.step_panel.setFixedWidth(200)
-        self.step_panel.setStyleSheet('background-color: #9b0d14;')
+        self.step_panel.setObjectName('wizardSteps')
         step_layout = QVBoxLayout(self.step_panel)
         step_layout.setContentsMargins(0, 28, 0, 0)
         step_layout.setSpacing(2)
@@ -899,7 +900,7 @@ class SetupWizard(QDialog):
         self.back_btn = QPushButton('上一步')
         self.back_btn.setStyleSheet('font-size: 11pt; padding: 6px 18px;')
         self.next_btn = QPushButton('下一步')
-        self.next_btn.setStyleSheet('font-size: 11pt; padding: 6px 24px;')
+        self.next_btn.setProperty('primary', True)
         buttons.addWidget(self.back_btn)
         buttons.addWidget(self.next_btn)
         right_layout.addLayout(buttons)

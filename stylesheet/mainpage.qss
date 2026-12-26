@@ -243,3 +243,85 @@ QSlider::sub-page:horizontal {
     background: @primary-muted;
     border-radius: 4px;
 }
+
+/* 辅助窗口。限制在 QDialog，避免改变主屏和桌面顶栏。 */
+QDialog, QDialog *, QFrame#reminderCard * {
+    font-family: "Inter", "Source Han Sans SC VF", sans-serif;
+    color: #222C39;
+}
+QDialog QFrame#settingsSection {
+    background: white; border: 1px solid #DFE3E8; border-radius: 10px;
+}
+QDialog QLabel#sectionTitle, QDialog QLabel#dangerTitle {
+    font-size: 12pt; font-weight: bold; padding-bottom: 4px;
+}
+QDialog QLabel#dangerTitle { color: #B42332; }
+QDialog QWidget#auxSidebar {
+    background: #F6F7F9;
+    border-right: 1px solid #DFE3E8;
+}
+QDialog #auxSidebar QLabel, QDialog #wizardSteps QLabel { background: transparent; }
+QDialog #wizardSteps { background: @ink-accent; }
+QDialog QFrame#CloudCard QLabel { background: transparent; }
+QDialog QScrollBar::add-page, QDialog QScrollBar::sub-page { background: transparent; }
+QDialog QScrollBar::handle:vertical { background: #C7CED7; margin: 0 4px; border-radius: 6px; }
+QDialog QScrollBar::handle:vertical:hover { background: @primary; }
+QDialog QLabel#auxHeading { font-size: 15pt; font-weight: bold; padding: 4px 6px; }
+QDialog QLabel#savedHint { color: @ink-accent; }
+QDialog QTabWidget#settingsPages::pane { border: none; }
+QDialog QGroupBox {
+    background: white; border: 1px solid #DFE3E8; border-radius: 10px;
+}
+QDialog QGroupBox::title {
+    subcontrol-position: top left; left: 10px; color: #273444;
+}
+QDialog QPushButton {
+    margin: 0; padding: 7px 14px; font-weight: 500;
+    background: white; border: 1px solid #D5DAE1; border-radius: 8px;
+}
+QDialog QPushButton:hover, QDialog QPushButton:focus {
+    background: @primary-tint; border-color: @primary;
+}
+QDialog QPushButton:pressed { background: @primary-soft; }
+QDialog QPushButton[danger="true"] { color: #B42332; border-color: #EEC7CC; }
+QDialog QPushButton[danger="true"]:hover { background: #FFF1F2; }
+QDialog QPushButton[primary="true"] {
+    background: @primary; color: @ink; border-color: @primary-muted; font-weight: bold;
+}
+QDialog QPushButton[primary="true"]:hover { background: @primary-hover; color: @ink-hover; }
+QDialog QPushButton[primary="true"]:pressed { background: @primary-pressed; color: @ink-pressed; }
+QDialog QPushButton:disabled, QDialog QPushButton[primary="true"]:disabled,
+QDialog QPushButton[danger="true"]:disabled {
+    color: #8993A0; background: #F2F4F6; border-color: #E4E7EC;
+}
+QDialog QLineEdit, QDialog QTextEdit, QDialog QPlainTextEdit,
+QDialog QComboBox, QDialog QAbstractSpinBox {
+    border: 1px solid #D5DAE1; border-radius: 7px; padding: 6px 9px;
+    background: white; selection-background-color: @primary; selection-color: @ink;
+}
+QDialog QLineEdit:focus, QDialog QTextEdit:focus, QDialog QPlainTextEdit:focus,
+QDialog QComboBox:focus, QDialog QAbstractSpinBox:focus {
+    border: 1px solid @primary; background: @primary-tint;
+}
+QDialog QAbstractSpinBox QLineEdit, QDialog QComboBox QLineEdit,
+QDialog QAbstractItemView QLineEdit { border: none; padding: 0; }
+QDialog QTableView, QDialog QListWidget {
+    background: white; border: 1px solid #DFE3E8; border-radius: 8px;
+    gridline-color: #E8EBEF; selection-background-color: @primary-soft;
+    selection-color: @ink-accent;
+}
+QDialog QHeaderView::section {
+    background: #F6F7F9; color: #485566; padding: 4px;
+    border: none; border-bottom: 1px solid #DFE3E8; font-weight: bold;
+}
+QDialog QListWidget#auxNavigation {
+    border: none; background: #F6F7F9; outline: none;
+}
+QDialog QListWidget#auxNavigation::item {
+    padding: 9px 12px; margin: 2px 0; border-left: 3px solid transparent;
+    border-radius: 7px; background: #F6F7F9;
+}
+QDialog QListWidget#auxNavigation::item:hover { background: #EBEEF2; }
+QDialog QListWidget#auxNavigation::item:selected {
+    background: @primary-soft; color: @ink-accent; border-left-color: @primary;
+}

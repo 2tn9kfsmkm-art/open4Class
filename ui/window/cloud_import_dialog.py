@@ -134,9 +134,7 @@ class CloudImportDialog(QDialog):
         self.cancel_btn = QPushButton('取消')
         self.cancel_btn.setStyleSheet('font-size: 11pt; padding: 6px 18px; color: #666666;')
         self.import_btn = QPushButton('导入')
-        self.import_btn.setStyleSheet(
-            'font-size: 11pt; padding: 6px 24px; background: #9b0d14; color: white;'
-            'border: none; border-radius: 4px;')
+        self.import_btn.setProperty('primary', True)
         self.import_btn.setDefault(True)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.import_btn)

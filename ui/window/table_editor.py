@@ -121,6 +121,7 @@ class TableEditor(QDialog, wn_Onduty):
                     self.Onduty_tableView.setCurrentIndex(idx)
 
         self.save_pb.setText('完成')
+        self.save_pb.setProperty('primary', True)
         self.cancel_pb.setText('取消')
         self.save_pb.clicked.connect(self.on_finish)
         self.cancel_pb.clicked.connect(self.on_cancel)

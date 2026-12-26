@@ -143,6 +143,10 @@ def main():
     from config import load_user_settings
     from ui.tokens import set_primary
     set_primary(load_user_settings().get('theme_color', '#9B0D14'))
+    from PySide6.QtGui import QFontDatabase
+    from config import RESOURCE_DIR
+    for filename in ('Inter.ttf', 'SourceHanSansSC-VF.otf'):
+        QFontDatabase.addApplicationFont(os.path.join(RESOURCE_DIR, 'fonts', filename))
     setQss(QSS_DIR + 'mainpage.qss', app)
 
     # 首次使用：先确认数据是否就绪，再创建主窗口。

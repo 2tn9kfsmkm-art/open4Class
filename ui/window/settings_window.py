@@ -164,6 +164,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         btn_row = QHBoxLayout()
         self.refresh_btn = QPushButton('刷新预览')
         self.spawn_btn = QPushButton('生成')
+        self.spawn_btn.setProperty('primary', True)
         self.edit_btn = QPushButton('直接编辑未来值日')
         self.open_csv_btn = QPushButton('打开值日生表')
         for b in (self.refresh_btn, self.spawn_btn,
@@ -175,6 +176,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         bottom_row = QHBoxLayout()
         self.reset_btn = QPushButton('重置配置')
         self.save_btn = QPushButton('保存配置')
+        self.save_btn.setProperty('primary', True)
         bottom_row.addStretch(1)
         bottom_row.addWidget(self.reset_btn)
         bottom_row.addWidget(self.save_btn)
@@ -602,9 +604,11 @@ class StudentListWidget(SettingsWidgetBase):
         btn_row = QHBoxLayout()
         self.add_btn = QPushButton('新增')
         self.del_btn = QPushButton('删除选中')
+        self.del_btn.setProperty('danger', True)
         self.imp_btn = QPushButton('导入 CSV')
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         for b in (self.add_btn, self.del_btn, self.imp_btn,
                   self.reset_btn, self.save_btn):
             btn_row.addWidget(b)
@@ -724,6 +728,7 @@ class CourseEditorWidget(SettingsWidgetBase):
         row = QHBoxLayout()
         self.add_course_btn = QPushButton('新增课程')
         self.del_course_btn = QPushButton('删除选中')
+        self.del_course_btn.setProperty('danger', True)
         row.addWidget(self.add_course_btn)
         row.addWidget(self.del_course_btn)
         row.addStretch(1)
@@ -736,6 +741,7 @@ class CourseEditorWidget(SettingsWidgetBase):
         row2 = QHBoxLayout()
         self.add_row_btn = QPushButton('增加一节')
         self.del_row_btn = QPushButton('删除一节')
+        self.del_row_btn.setProperty('danger', True)
         self.row_count_l = QLabel()
         self.import_btn = QPushButton('导入课表...')
         row2.addWidget(self.add_row_btn)
@@ -748,6 +754,7 @@ class CourseEditorWidget(SettingsWidgetBase):
         bottom = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         bottom.addStretch(1)
         bottom.addWidget(self.reset_btn)
         bottom.addWidget(self.save_btn)
@@ -1055,8 +1062,23 @@ class GeneralWidget(SettingsWidgetBase):
         self._load()
 
     def _build_ui(self):
-        layout = QFormLayout(self)
+        sections = QVBoxLayout(self)
+        sections.setSpacing(16)
 
+        def section(title, *, danger=False):
+            frame = QFrame()
+            frame.setObjectName('settingsSection')
+            form = QFormLayout(frame)
+            form.setContentsMargins(20, 16, 20, 18)
+            form.setVerticalSpacing(12)
+            form.setHorizontalSpacing(16)
+            heading = QLabel(title)
+            heading.setObjectName('dangerTitle' if danger else 'sectionTitle')
+            form.addRow(heading)
+            sections.addWidget(frame)
+            return form
+
+        layout = section('班级信息')
         self.short_le = QLineEdit()
         self.full_le = QLineEdit()
         self.school_le = QLineEdit()
@@ -1067,6 +1089,7 @@ class GeneralWidget(SettingsWidgetBase):
         # 主题色
         self._theme_pending = None
         theme_row = QHBoxLayout()
+        theme_row.setSpacing(10)
         self.theme_btn = QPushButton('选择颜色…')
         self.theme_btn.clicked.connect(self._choose_theme)
         self.theme_reset_btn = QPushButton('恢复默认')
@@ -1087,6 +1110,7 @@ class GeneralWidget(SettingsWidgetBase):
             'border: 1px solid #E3E5E8; border-radius: 6px;')
         logo_row.addWidget(self.logo_preview)
         logo_col = QVBoxLayout()
+        logo_col.setSpacing(8)
         self.logo_btn = QPushButton('选择图片…')
         self.logo_btn.clicked.connect(self._choose_logo)
         self.logo_reset_btn = QPushButton('恢复默认')
@@ -1097,6 +1121,7 @@ class GeneralWidget(SettingsWidgetBase):
         logo_row.addStretch(1)
         layout.addRow('学校图标：', logo_row)
 
+        layout = section('启动与显示')
         self.startup_display = QComboBox()
         self.startup_display.addItem('全屏启动', 'fullscreen')
         self.startup_display.addItem('最大化启动', 'maximized')
@@ -1108,24 +1133,17 @@ class GeneralWidget(SettingsWidgetBase):
         btn_row = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         btn_row.addStretch(1)
         btn_row.addWidget(self.reset_btn)
         btn_row.addWidget(self.save_btn)
-        layout.addRow('', btn_row)
+        sections.addLayout(btn_row)
 
         self.reset_btn.clicked.connect(self._load)
         self.save_btn.clicked.connect(self.save)
 
         # ---------- 更新 ----------
-        update_line = QFrame()
-        update_line.setFrameShape(QFrame.HLine)
-        update_line.setStyleSheet('color: #E0E0E0;')
-        layout.addRow(update_line)
-
-        update_title = QLabel('更新')
-        update_title.setStyleSheet('font-size: 12pt; font-weight: bold;')
-        layout.addRow(update_title)
-
+        layout = section('更新')
         self.auto_update_cb = QCheckBox('启动时自动检查更新（每天最多一次）')
         self.auto_update_cb.setToolTip(
             '只向 GitHub 查询最新版本号；不上传班级数据，也不在后台自动安装')
@@ -1142,26 +1160,8 @@ class GeneralWidget(SettingsWidgetBase):
         update_row.addStretch(1)
         layout.addRow('', update_row)
 
-        # ---------- 危险操作 ----------
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet('color: #E0E0E0;')
-        layout.addRow(line)
-
-        danger_title = QLabel('危险操作')
-        danger_title.setStyleSheet(
-            'font-size: 12pt; font-weight: bold; color: #C62828;')
-        layout.addRow(danger_title)
-
-        danger_desc = QLabel(
-            '删除本机保存的班级数据（名单、课表、值日、消息与照片、倒计时、班级名称），'
-            '然后重新进入首次使用向导。\n'
-            '应用链接与存储方式会保留。\n'
-            '删除前会自动备份到数据目录下的 backup\\ 里。')
-        danger_desc.setWordWrap(True)
-        danger_desc.setStyleSheet('font-size: 10pt; color: #666666;')
-        layout.addRow(danger_desc)
-
+        layout = section('工具与维护')
+        layout.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
         self.console_btn = QPushButton('打开调试控制台（开发用）…')
         self.console_btn.clicked.connect(self._on_open_console)
         layout.addRow('', self.console_btn)
@@ -1178,11 +1178,23 @@ class GeneralWidget(SettingsWidgetBase):
         self.rerun_btn.clicked.connect(self._on_rerun_wizard)
         layout.addRow('', self.rerun_btn)
 
+        layout = section('危险操作', danger=True)
+        layout.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
+        danger_desc = QLabel(
+            '删除本机保存的班级数据（名单、课表、值日、消息与照片、倒计时、班级名称），'
+            '然后重新进入首次使用向导。\n'
+            '应用链接与存储方式会保留。\n'
+            '删除前会自动备份到数据目录下的 backup\\ 里。')
+        danger_desc.setWordWrap(True)
+        danger_desc.setStyleSheet('font-size: 10pt; color: #666666;')
+        layout.addRow(danger_desc)
+
         self.wipe_btn = QPushButton('删除全部数据，重新开始首次使用向导…')
         self.wipe_btn.setStyleSheet(
             'background-color: #ffffff; color: #C62828; border: 1px solid #C62828;'
             'border-radius: 6px; padding: 6px 16px; font-size: 11pt;')
-        layout.addRow('', self.wipe_btn)
+        layout.addRow(self.wipe_btn)
+        sections.addStretch(1)
         self.wipe_btn.clicked.connect(self._on_wipe_all)
 
     def _on_open_console(self):
@@ -1394,9 +1406,10 @@ class GeneralWidget(SettingsWidgetBase):
             app.quit()
 
     def _paint_theme_btn(self, color: str):
+        from ui.tokens import contrast_ink
         self.theme_btn.setText(color.upper())
         self.theme_btn.setStyleSheet(
-            f'QPushButton {{ background-color: {color}; color: white;'
+            f'QPushButton {{ background-color: {color}; color: {contrast_ink(color)};'
             f' border: none; border-radius: 4px; padding: 4px 14px; }}')
 
     def _choose_theme(self):
@@ -1541,6 +1554,7 @@ class AppLinkWidget(SettingsWidgetBase):
         self.add_btn = QPushButton('添加应用…')
         self.add_btn.clicked.connect(self._on_add)
         self.del_btn = QPushButton('删除选中')
+        self.del_btn.setProperty('danger', True)
         self.del_btn.clicked.connect(self._on_delete)
         self.up_btn = QPushButton('上移')
         self.up_btn.clicked.connect(lambda: self._move(-1))
@@ -1551,6 +1565,7 @@ class AppLinkWidget(SettingsWidgetBase):
             btn_row.addWidget(b)
         btn_row.addStretch(1)
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         self.save_btn.setMinimumHeight(36)
         self.save_btn.clicked.connect(self.save)
         btn_row.addWidget(self.save_btn)
@@ -1649,6 +1664,7 @@ class ScheduleWidget(SettingsWidgetBase):
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         self.save_btn.setMinimumHeight(36)
         self.save_btn.clicked.connect(self.save)
         btn_row.addWidget(self.save_btn)
@@ -1694,6 +1710,7 @@ class CountdownWidget(SettingsWidgetBase):
         row = QHBoxLayout()
         self.add_btn = QPushButton('新增')
         self.del_btn = QPushButton('删除选中')
+        self.del_btn.setProperty('danger', True)
         self.up_btn = QPushButton('上移')
         self.down_btn = QPushButton('下移')
         for b in (self.add_btn, self.del_btn, self.up_btn, self.down_btn):
@@ -1704,6 +1721,7 @@ class CountdownWidget(SettingsWidgetBase):
         bottom = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         bottom.addStretch(1)
         bottom.addWidget(self.reset_btn)
         bottom.addWidget(self.save_btn)
@@ -1810,9 +1828,33 @@ class SettingsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
-        # Tab 条放底部：内容区更靠上，点起来也离手更近（HANDOFF §7.6）
-        self.tabs.setTabPosition(QTabWidget.South)
-        layout.addWidget(self.tabs, 1)
+        self.tabs.tabBar().hide()
+        self.tabs.setObjectName('settingsPages')
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        content = QHBoxLayout()
+        content.setSpacing(0)
+        layout.addLayout(content, 1)
+        sidebar = QWidget()
+        sidebar.setObjectName('auxSidebar')
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(12, 18, 12, 12)
+        heading = QLabel('设置')
+        heading.setObjectName('auxHeading')
+        side.addWidget(heading)
+        self.navigation = QListWidget()
+        self.navigation.setObjectName('auxNavigation')
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        enable_touch_scroll(self.navigation)
+        side.addWidget(self.navigation)
+        content.addWidget(sidebar)
+        pages = QVBoxLayout()
+        pages.setContentsMargins(18, 18, 18, 0)
+        self.page_title = QLabel()
+        self.page_title.setObjectName('auxHeading')
+        pages.addWidget(self.page_title)
+        pages.addWidget(self.tabs, 1)
+        content.addLayout(pages, 1)
 
         self.onduty_widget = OndutySpawnWidget(self)
         self.onduty_widget.changed.connect(lambda: self._dirty.add('onduty'))
@@ -1854,12 +1896,27 @@ class SettingsDialog(QDialog):
         self.general_widget.changed.connect(lambda: self._dirty.add('general'))
         self.tabs.addTab(self._wrap_scroll(self.general_widget), '通用')
 
+        # 保留原页面编号，外部跳转和未保存检查仍使用 tabs。
+        order = [self.tabs.count() - 1, *range(self.tabs.count() - 1)]
+        self.navigation.addItems([self.tabs.tabText(i) for i in order])
+        self.navigation.ensurePolished()
+        self.navigation.setFixedWidth(self.navigation.sizeHintForColumn(0) + 42)
+
+        def sync_page(index):
+            self.page_title.setText(self.tabs.tabText(index))
+            self.navigation.setCurrentRow(order.index(index))
+
+        self.tabs.currentChanged.connect(sync_page)
+        self.navigation.currentRowChanged.connect(
+            lambda row: self.tabs.setCurrentIndex(order[row]) if row >= 0 else None)
+        self.navigation.setCurrentRow(0)
         self._prompting = False
         self._install_unsaved_tracking()
 
         bottom = QHBoxLayout()
         self.saved_l = QLabel('')
-        self.saved_l.setStyleSheet('color: @primary; font-size: 12pt;')
+        bottom.setContentsMargins(18, 8, 18, 12)
+        self.saved_l.setObjectName('savedHint')
         bottom.addWidget(self.saved_l)
         # 提示 2 秒后消失；定时器挂在对话框上，窗口关闭被销毁时一起销毁，
         # 避免 QTimer.singleShot 的 lambda 在窗口删除后访问已销毁的 QLabel。

@@ -44,6 +44,8 @@ def _pt(value: float) -> str:
 def _palette():
     c = tokens.COLORS
     return {
+        'accent_text': (tokens.accent_text() if tokens.contrast_ink(c['primary']) == '#000000'
+                        else c['primary']),
         'primary': c.get('primary', '#9B0D14'),
         'primary_hover': c.get('primary-hover', '#8A0B12'),
         'primary_pressed': c.get('primary-pressed', '#790910'),
@@ -152,7 +154,7 @@ class _Row(QFrame):
         self.title_l.setObjectName('reminderTitle')
         self.title_l.setWordWrap(True)
         self.title_l.setStyleSheet(
-            f'color: {pal["primary"]}; font-size: {_pt(17)}; font-weight: bold;'
+            f'color: {pal["accent_text"]}; font-size: {_pt(17)}; font-weight: bold;'
             ' background: transparent;')
         text_col.addWidget(self.title_l)
 
@@ -327,11 +329,11 @@ class _Row(QFrame):
             QPushButton#reminderTick:checked {{
                 border: 2px solid {pal['primary']};
                 background: {pal['primary']};
-                color: {pal['white']};
+                color: {tokens.contrast_ink(pal['primary'])};
             }}
         ''')
         self.title_l.setStyleSheet(
-            f'color: {pal["primary"]}; font-size: {_pt(17)}; font-weight: bold;'
+            f'color: {pal["accent_text"]}; font-size: {_pt(17)}; font-weight: bold;'
             ' background: transparent;')
         self.note_l.setStyleSheet(
             f'color: {pal["text_soft"]}; font-size: {_pt(10.5)};'
@@ -493,21 +495,21 @@ class ReminderCard(QWidget):
         self.accent.setStyleSheet(
             f'background: {pal["primary"]}; border-radius: 2px;')
         self.title_l.setStyleSheet(
-            f'color: {pal["primary"]}; font-size: {_pt(19)}; font-weight: bold;'
+            f'color: {pal["accent_text"]}; font-size: {_pt(19)}; font-weight: bold;'
             ' background: transparent;')
         self.count_l.setStyleSheet(
-            f'color: {pal["primary"]}; background: {pal["primary_soft"]};'
+            f'color: {pal["accent_text"]}; background: {pal["primary_soft"]};'
             f' border-radius: 10px; padding: 2px 10px;'
             f' font-size: {_pt(10.5)}; font-weight: bold;')
         self.done_all_btn.setStyleSheet(f'''
             QPushButton {{
-                background: {pal['primary']}; color: white;
+                background: {pal['primary']}; color: {tokens.contrast_ink(pal['primary'])};
                 border: none; border-radius: 10px;
                 padding: 9px 26px; margin: 0;
                 font-size: {_pt(12.5)}; font-weight: bold;
             }}
-            QPushButton:hover {{ background: {pal["primary_hover"]}; }}
-            QPushButton:pressed {{ background: {pal["primary_pressed"]}; }}
+            QPushButton:hover {{ background: {pal["primary_hover"]}; color: {tokens.contrast_ink(pal["primary_hover"])}; }}
+            QPushButton:pressed {{ background: {pal["primary_pressed"]}; color: {tokens.contrast_ink(pal["primary_pressed"])}; }}
         ''')
         self._scroll.setStyleSheet(f'''
             QScrollArea {{ background: transparent; border: none; }}

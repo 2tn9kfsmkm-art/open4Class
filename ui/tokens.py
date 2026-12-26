@@ -88,12 +88,34 @@ def _scaled_fonts() -> dict:
     return result
 
 
+def contrast_ink(background: str) -> str:
+    # 以相对亮度选择对比度更高的黑字或白字。
+    try:
+        channels = [int(background[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    except (ValueError, TypeError):
+        return '#FFFFFF'
+    linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+              for v in channels]
+    luminance = sum(c * w for c, w in zip(linear, (.2126, .7152, .0722)))
+    return '#000000' if luminance > .179 else '#FFFFFF'
+
+
+def accent_text() -> str:
+    # 浅主题色在白底上需要进一步加深。
+    base = COLORS['primary']
+    return _mix(base, '#000000', .62) if contrast_ink(base) == '#000000' else COLORS['primary-deep']
+
+
 def render(qss: str) -> str:
     """把 QSS 里的 @token 替换成实际值。
 
     未知的 @xxx 原样保留，方便发现拼错的名字。
     """
     merged = {**COLORS, **_scaled_fonts()}
+    if '@ink' in qss:
+        merged['ink-accent'] = accent_text()
+        for suffix in ('', '-hover', '-pressed'):
+            merged['ink' + suffix] = contrast_ink(COLORS['primary' + suffix])
     # 长的先替换：否则 @primary 会把 @primary-muted 变成 "#9B0D14-muted"
     for name in sorted(merged, key=len, reverse=True):
         qss = qss.replace('@' + name, merged[name])

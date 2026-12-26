@@ -401,6 +401,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         self.add_btn = QPushButton('新增…')
         self.edit_btn = QPushButton('编辑…')
         self.del_btn = QPushButton('删除')
+        self.del_btn.setProperty('danger', True)
         self.up_btn = QPushButton('上移')
         self.down_btn = QPushButton('下移')
         for btn in (self.add_btn, self.edit_btn, self.del_btn,
@@ -409,6 +410,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         buttons.addStretch(1)
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
         buttons.addWidget(self.reset_btn)
         buttons.addWidget(self.save_btn)
         layout.addLayout(buttons)
