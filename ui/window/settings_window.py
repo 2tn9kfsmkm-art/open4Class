@@ -1102,6 +1102,8 @@ class GeneralWidget(SettingsWidgetBase):
         self.startup_display.addItem('最大化启动', 'maximized')
         self.startup_display.addItem('记住上次状态', 'remember')
         layout.addRow('启动显示：', self.startup_display)
+        self.desktop_bar_cb = QCheckBox('收起主页后常驻顶栏（关闭后使用悬浮条）')
+        layout.addRow('', self.desktop_bar_cb)
 
         btn_row = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
@@ -1441,6 +1443,7 @@ class GeneralWidget(SettingsWidgetBase):
         self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
         mode = self.startup_display.findData(cfg.get('startup_display', 'fullscreen'))
         self.startup_display.setCurrentIndex(max(0, mode))
+        self.desktop_bar_cb.setChecked(bool(cfg.get('desktop_bar', True)))
 
         self._theme_pending = None
         self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
@@ -1467,6 +1470,7 @@ class GeneralWidget(SettingsWidgetBase):
         cfg['school_name'] = self.school_le.text().strip()
         cfg['auto_check_update'] = self.auto_update_cb.isChecked()
         cfg['startup_display'] = self.startup_display.currentData()
+        cfg['desktop_bar'] = self.desktop_bar_cb.isChecked()
         if self._theme_pending:
             cfg['theme_color'] = self._theme_pending
         save_user_settings(cfg)

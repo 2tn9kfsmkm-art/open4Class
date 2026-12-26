@@ -235,6 +235,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
+        self._configure_desktop_bar()
 
         # 待办提醒：引擎每 5 秒扫一次，到点弹右下角卡片
         self.reminder_card = None
@@ -348,6 +349,11 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             print(f'[reload] 重新加载失败: {e!r}')
 
     # ---------- 悬浮层显示策略 ----------
+    def _configure_desktop_bar(self):
+        if QApplication.platformName() == 'windows' and getattr(self, '_v2', None) is not None:
+            enabled = load_user_settings().get('desktop_bar', True)
+            self.mini.configure_desktop(self, enabled)
+
     def _poll_mini(self):
         """决定悬浮层是否显示。
 
@@ -364,6 +370,23 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         mini = getattr(self, 'mini', None)
         if mini is None:
             return
+        if mini.use_desktop:
+            from ui.component.winutil import foreground_is_fullscreen
+            active = QApplication.activeWindow()
+            if not self.isMinimized() and (self.isActiveWindow() or (
+                    active is not None and self.isAncestorOf(active))):
+                if mini.is_visible():
+                    mini.hide_all()
+                return self._refresh_reminder_placement()
+            if foreground_is_fullscreen():
+                if mini.desktop.isVisible():
+                    mini.desktop.dismiss()
+                if not mini.chip.isVisible():
+                    mini.chip.place()
+                    mini.chip.show()
+                return self._refresh_reminder_placement()
+            if mini.chip.isVisible() and not mini.desktop.isVisible():
+                mini.show_all()
         if getattr(mini.chip, '_dragging', False) or mini.is_holding():
             return self._refresh_reminder_placement()
 
@@ -452,6 +475,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             self.setUpdatesEnabled(True)
 
     def _restore_from_mini(self):
+        mini = getattr(self, 'mini', None)
+        if mini is not None:
+            mini.hide_all()
         log('restore', f'enter minimized={self.isMinimized()} '
                        f'modal={type(self._visible_modal()).__name__ if self._visible_modal() else None}')
         """从悬浮层回到主界面。
@@ -517,7 +543,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 return
             if self.isMinimized():
                 # 用 singleShot 让窗口状态先落定，再摆悬浮窗
-                QTimer.singleShot(0, mini.show_all)
+                QTimer.singleShot(0, self._poll_mini)
                 QTimer.singleShot(0, self._refresh_reminder_placement)
             elif mini.is_visible() and self.isActiveWindow():
                 mini.hide_all()
@@ -745,6 +771,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         if v2 is not None:
             if 'general' in keys:
                 v2.apply_theme()          # 顺带把学校名/班级名换成新值
+                self._configure_desktop_bar()
             v2.refresh()
 
     # ---------- 待办提醒 ----------

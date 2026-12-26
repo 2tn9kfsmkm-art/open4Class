@@ -281,6 +281,9 @@ class MiniController:
         self._on_back = on_back
 
         self.bar = TopBar()
+        self.legacy_bar = self.bar
+        self.desktop = None
+        self.use_desktop = False
         self.chip = EntryChip()
         self.chip.clicked.connect(self._back)
         self._hold_until = 0.0
@@ -291,7 +294,30 @@ class MiniController:
         self._timer.timeout.connect(self.refresh)
 
     # ---- 显示 / 隐藏 ----
+    def configure_desktop(self, main, enabled):
+        if enabled and self.desktop is None:
+            from ui.window.desktop_bar import DesktopBar
+            self.desktop = DesktopBar(main)
+        visible = self.is_visible()
+        self.hide_all()
+        self.use_desktop = enabled
+        if enabled:
+            self.desktop.apply_theme()
+        if visible:
+            self.show_all()
+
     def show_all(self):
+        if self.use_desktop:
+            if self.desktop.present():
+                self.bar = self.desktop
+                if not self.chip.isVisible():
+                    self.chip.place()
+                    self.chip.show()
+                    self.chip.raise_()
+                self._timer.start()
+                return
+            self.use_desktop = False
+            self.bar = self.legacy_bar
         self.refresh()
         if self.bar.isVisible() and self.chip.isVisible():
             self._timer.start()          # 已经显示，别重复摆放/显示
@@ -306,7 +332,10 @@ class MiniController:
 
     def hide_all(self):
         self._timer.stop()
-        self.bar.hide()
+        if self.desktop is not None:
+            self.desktop.dismiss()
+        self.legacy_bar.hide()
+        self.bar = self.legacy_bar
         self.chip.hide()
 
     def is_visible(self):
@@ -323,6 +352,10 @@ class MiniController:
 
     # ---- 刷新 ----
     def refresh(self):
+        if self.use_desktop:
+            if self.desktop.isVisible():
+                self.desktop.refresh()
+            return
         now = datetime.now()
         self.bar.time_l.setText(now.strftime('%H:%M'))   # 时间最要紧，先写
         try:

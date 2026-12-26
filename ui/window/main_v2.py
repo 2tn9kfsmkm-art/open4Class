@@ -269,40 +269,8 @@ def _panel(title: str, sub: str, *, grid=False):
 
 
 # ---------------------------------------------------------------- 主体
-class MainV2(QWidget):
-    """把 Main 的旧控件重新编排成四栏。"""
-
-    def __init__(self, main):
-        super().__init__(main)
-        self.main = main
-        self.setObjectName('v2Root')
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._built = False
-        self._signature = None
-        self._logo_key = None
-        self._responsive_key = None
-
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(0)
-        grid.setColumnStretch(0, 18)
-        grid.setColumnStretch(1, 27)
-        grid.setColumnStretch(2, 55)
-        grid.setColumnStretch(3, 0)
-        grid.setRowStretch(1, 1)
-        self._grid = grid
-
-        self._build_top(grid)
-        self._build_schedule(grid)       # 左侧红色导航栏：课表 + 应用 + 校徽
-        self._build_middle(grid)
-        self._build_messages(grid)
-
-        self._timer = QTimer(self)
-        self._timer.setInterval(500)      # 和悬浮窗一致，进度条才不会一跳一跳
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start()
-        QTimer.singleShot(0, self._apply_responsive_metrics)
-        QTimer.singleShot(0, self.refresh)
+class TopStripMixin:
+    """主页和桌面共用的顶栏布局及刷新逻辑。"""
 
     # ------------------------------------------------ 布局：顶部通栏（一行）
     def _build_top(self, grid: QGridLayout):
@@ -432,40 +400,6 @@ class MainV2(QWidget):
         size_scale = min(1.15, max(0.82, width / 1920.0))
         return max(1, round(n * current_font_scale() * size_scale))
 
-    def _apply_responsive_metrics(self):
-        """按实际窗口尺寸调整列宽、顶栏、应用列数和侧栏节奏。"""
-        self.ensurePolished()
-        width = max(1, self.width())
-        height = max(1, self.height())
-        key = (width, height)
-        if key == self._responsive_key:
-            return
-        self._responsive_key = key
-
-        # 左侧红色导航栏：课表 + 应用 + 校徽。
-        left_min = max(190, min(330, round(width * 0.18)))
-        self.schedule_wrap.setMinimumWidth(left_min)
-
-        self._fit_schedule_fonts()
-        self._fit_top_bar()
-        # 高 DPI 小窗口用像素限制中栏控件，避免标题和点名按钮挤宽整列。
-        compact = width < 1600 or height < 900
-        self._mid.setStyleSheet("""
-            QLabel#v2PanelTitle, QPushButton#v2Random { font-size: 21px; }
-            QLabel#v2PanelSub, QToolButton#v2App { font-size: 13px; }
-            QPushButton#v2Random { padding: 0 12px; min-height: 32px; }
-            QToolButton#v2App { padding: 0; }
-        """ if compact else "")
-        for label in self._app_frame.findChildren(QLabel, 'v2PanelSub'):
-            label.setVisible(width >= 1200)
-        for label in self.findChildren(QLabel, 'v2PeriodTime'):
-            label.setVisible(width >= 1280)
-
-        self._app_sig = None                 # 宽度变了，应用网格列数也要重算
-        self._logo_key = None
-        self._refresh_apps()
-        self._refresh_logo()
-
     def _fit_top_bar(self):
         """按两侧各自的可用宽度排版，避免课程或倒计时挤偏时钟。"""
         from ui.tokens import current_font_scale
@@ -527,6 +461,218 @@ class MainV2(QWidget):
         row = max(clock.height(), self._top_left.sizeHint().height(),
                   self._top_right.sizeHint().height())
         self._top_bar.setFixedHeight(max(self._px(60), row + 10 + self.progress.height()))
+
+    def _refresh_progress(self):
+        """顶部进度条与悬浮窗使用同一套状态机（上课 / 课间 / 早读前 / 放学）。"""
+        from core.schedule import describe, lesson_state
+
+        try:
+            times = self.main._today_lesson_times() or []
+            courses = list(self.main._today_courses() or [])
+        except Exception:                        # noqa: BLE001
+            times, courses = [], []
+
+        now = datetime.now()
+        state = lesson_state(now, times)
+        title, sub = describe(state, courses)
+        status = state.get('status')
+        start, end = state.get('starts_at'), state.get('ends_at')
+        full = short = title
+        if status in ('lesson', 'break') and end:
+            seconds = max(0, (end.hour - now.hour) * 3600
+                          + (end.minute - now.minute) * 60 + end.second - now.second)
+            remaining = f'{(seconds + 59) // 60}分钟' if seconds >= 60 else '不到1分钟'
+            if status == 'lesson':
+                full = f'{sub}·剩{remaining}'
+                short = f'{sub}·{remaining}'
+            else:
+                subject = sub.removeprefix('下一节 ')
+                prefix = f'下一节·{subject}' if subject != '—' else '课间'
+                full = f'{prefix}·还有{remaining}'
+                short = f'{prefix}·{remaining}'
+        self._course_text = (full, short)
+        self.progress_title.setText(full)
+        pct = self._segment_progress(now, state)
+        # 传浮点值：自绘进度条按真实比例画，不能提前四舍五入成整数百分比
+        self.progress.setValue(pct * 100)
+
+        if status == 'lesson':
+            if start and end:
+                self.progress_time.setText(f'{start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
+            else:
+                self.progress_time.setText('')
+            nxt = state.get('next')
+            nxt_course = courses[nxt] if nxt is not None and nxt < len(courses) else ''
+            if nxt_course and nxt is not None and nxt < len(times):
+                self.next_pill.setText(
+                    f'下一节 {nxt_course} {times[nxt][0]}')
+            else:
+                self.next_pill.setText('今天的课已结束')
+        elif status == 'break':
+            # 课间：显示「上一节结束 ~ 下一节开始」，进度条按课间时长走
+            if start and end:
+                self.progress_time.setText(
+                    f'课间 {start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
+            else:
+                self.progress_time.setText('课间')
+            self.next_pill.setText(
+                f'{end.strftime("%H:%M")} 上课' if end else '')
+        elif status == 'before':
+            self.progress_time.setText('还没开始')
+            # before 状态下 ends_at 才是第一节课开始时间
+            self.next_pill.setText(
+                f'{end.strftime("%H:%M")} 第一节课' if end else '')
+        else:                                    # after
+            self.progress_time.setText('今天的课已结束')
+            self.next_pill.setText('明天见')
+
+    @staticmethod
+    def _segment_progress(now, state) -> float:
+        """当前时段（一节课或一个课间）已经过去的比例，和悬浮窗一致。"""
+        start, end = state.get('starts_at'), state.get('ends_at')
+        if start is None or end is None or start >= end:
+            return 0.0
+
+        def secs(value):
+            return value.hour * 3600 + value.minute * 60 + value.second
+
+        total = secs(end) - secs(start)
+        if total <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (secs(now.time()) - secs(start)) / total))
+
+    # ---- 时钟
+    def _refresh_clock(self):
+        now = datetime.now()
+        week = '一二三四五六日'[now.weekday()]
+        # 顶部与时间、周几同一行
+        self.clock_date.setText(f'{now.month}月{now.day}日')
+        self.clock_time.setText(now.strftime('%H:%M'))
+        self.clock_seconds.setText(now.strftime(':%S'))
+        self.clock_week.setText(f'星期{week}')
+
+    def _refresh_sidebar_text(self):
+        cfg = load_user_settings()
+        school = cfg.get('school_name', '')
+        klass = cfg.get('class_full_name', '')
+        # 顶部通栏空间足够，直接显示完整学校/班级名
+        self.school_lbl.setText(school)
+        self._class_name = klass
+
+    # ---- 倒计时
+    def _refresh_countdowns(self):
+        cfg = load_user_settings()
+        items = (cfg.get('countdowns') or [])[:MAX_COUNTDOWNS_SHOWN]
+        now = datetime.now()
+        sig = (now.date(), tuple((c.get('label', ''), c.get('date', '')) for c in items))
+        if sig == getattr(self, '_cd_sig', None):
+            return
+        self._cd_sig = sig
+
+        while self._cd_box.count():
+            item = self._cd_box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+
+        for cd in items:
+            label = cd.get('label', '目标')
+            try:
+                target = datetime.strptime(cd.get('date', ''), '%Y-%m-%d')
+                days = (target.date() - now.date()).days
+            except Exception:                    # noqa: BLE001
+                days = '—'
+            box = QWidget()
+            box.setObjectName('v2CdItem')
+            box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            v = QHBoxLayout(box)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(4)
+            l1 = QLabel(f'距{label}')
+            l1.setObjectName('v2CdLabel')
+            l1.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            num = QLabel(str(days))
+            num.setObjectName('v2CdValue')
+            num.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            unit = QLabel('天')
+            unit.setObjectName('v2CdUnit')
+            unit.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            v.addWidget(l1)
+            v.addWidget(num)
+            v.addWidget(unit)
+            self._cd_box.addWidget(box)
+
+
+
+class MainV2(TopStripMixin, QWidget):
+    """把 Main 的旧控件重新编排成四栏。"""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setObjectName('v2Root')
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._built = False
+        self._signature = None
+        self._logo_key = None
+        self._responsive_key = None
+
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(0)
+        grid.setColumnStretch(0, 18)
+        grid.setColumnStretch(1, 27)
+        grid.setColumnStretch(2, 55)
+        grid.setColumnStretch(3, 0)
+        grid.setRowStretch(1, 1)
+        self._grid = grid
+
+        self._build_top(grid)
+        self._build_schedule(grid)       # 左侧红色导航栏：课表 + 应用 + 校徽
+        self._build_middle(grid)
+        self._build_messages(grid)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)      # 和悬浮窗一致，进度条才不会一跳一跳
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+        QTimer.singleShot(0, self._apply_responsive_metrics)
+        QTimer.singleShot(0, self.refresh)
+
+    def _apply_responsive_metrics(self):
+        """按实际窗口尺寸调整列宽、顶栏、应用列数和侧栏节奏。"""
+        self.ensurePolished()
+        width = max(1, self.width())
+        height = max(1, self.height())
+        key = (width, height)
+        if key == self._responsive_key:
+            return
+        self._responsive_key = key
+
+        # 左侧红色导航栏：课表 + 应用 + 校徽。
+        left_min = max(190, min(330, round(width * 0.18)))
+        self.schedule_wrap.setMinimumWidth(left_min)
+
+        self._fit_schedule_fonts()
+        self._fit_top_bar()
+        # 高 DPI 小窗口用像素限制中栏控件，避免标题和点名按钮挤宽整列。
+        compact = width < 1600 or height < 900
+        self._mid.setStyleSheet("""
+            QLabel#v2PanelTitle, QPushButton#v2Random { font-size: 21px; }
+            QLabel#v2PanelSub, QToolButton#v2App { font-size: 13px; }
+            QPushButton#v2Random { padding: 0 12px; min-height: 32px; }
+            QToolButton#v2App { padding: 0; }
+        """ if compact else "")
+        for label in self._app_frame.findChildren(QLabel, 'v2PanelSub'):
+            label.setVisible(width >= 1200)
+        for label in self.findChildren(QLabel, 'v2PeriodTime'):
+            label.setVisible(width >= 1280)
+
+        self._app_sig = None                 # 宽度变了，应用网格列数也要重算
+        self._logo_key = None
+        self._refresh_apps()
+        self._refresh_logo()
 
     def _schedule_font_factor(self) -> float:
         """课表字号随左侧栏宽度缩放：栏越窄字越小，宽屏保持原字号。"""
@@ -788,103 +934,6 @@ class MainV2(QWidget):
             return int(parts[0]), int(parts[1])
         except Exception:                        # noqa: BLE001
             return None
-
-    def _refresh_progress(self):
-        """顶部进度条与悬浮窗使用同一套状态机（上课 / 课间 / 早读前 / 放学）。"""
-        from core.schedule import describe, lesson_state
-
-        try:
-            times = self.main._today_lesson_times() or []
-            courses = list(self.main._today_courses() or [])
-        except Exception:                        # noqa: BLE001
-            times, courses = [], []
-
-        now = datetime.now()
-        state = lesson_state(now, times)
-        title, sub = describe(state, courses)
-        status = state.get('status')
-        start, end = state.get('starts_at'), state.get('ends_at')
-        full = short = title
-        if status in ('lesson', 'break') and end:
-            seconds = max(0, (end.hour - now.hour) * 3600
-                          + (end.minute - now.minute) * 60 + end.second - now.second)
-            remaining = f'{(seconds + 59) // 60}分钟' if seconds >= 60 else '不到1分钟'
-            if status == 'lesson':
-                full = f'{sub}·剩{remaining}'
-                short = f'{sub}·{remaining}'
-            else:
-                subject = sub.removeprefix('下一节 ')
-                prefix = f'下一节·{subject}' if subject != '—' else '课间'
-                full = f'{prefix}·还有{remaining}'
-                short = f'{prefix}·{remaining}'
-        self._course_text = (full, short)
-        self.progress_title.setText(full)
-        pct = self._segment_progress(now, state)
-        # 传浮点值：自绘进度条按真实比例画，不能提前四舍五入成整数百分比
-        self.progress.setValue(pct * 100)
-
-        if status == 'lesson':
-            if start and end:
-                self.progress_time.setText(f'{start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
-            else:
-                self.progress_time.setText('')
-            nxt = state.get('next')
-            nxt_course = courses[nxt] if nxt is not None and nxt < len(courses) else ''
-            if nxt_course and nxt is not None and nxt < len(times):
-                self.next_pill.setText(
-                    f'下一节 {nxt_course} {times[nxt][0]}')
-            else:
-                self.next_pill.setText('今天的课已结束')
-        elif status == 'break':
-            # 课间：显示「上一节结束 ~ 下一节开始」，进度条按课间时长走
-            if start and end:
-                self.progress_time.setText(
-                    f'课间 {start.strftime("%H:%M")} – {end.strftime("%H:%M")}')
-            else:
-                self.progress_time.setText('课间')
-            self.next_pill.setText(
-                f'{end.strftime("%H:%M")} 上课' if end else '')
-        elif status == 'before':
-            self.progress_time.setText('还没开始')
-            # before 状态下 ends_at 才是第一节课开始时间
-            self.next_pill.setText(
-                f'{end.strftime("%H:%M")} 第一节课' if end else '')
-        else:                                    # after
-            self.progress_time.setText('今天的课已结束')
-            self.next_pill.setText('明天见')
-
-    @staticmethod
-    def _segment_progress(now, state) -> float:
-        """当前时段（一节课或一个课间）已经过去的比例，和悬浮窗一致。"""
-        start, end = state.get('starts_at'), state.get('ends_at')
-        if start is None or end is None or start >= end:
-            return 0.0
-
-        def secs(value):
-            return value.hour * 3600 + value.minute * 60 + value.second
-
-        total = secs(end) - secs(start)
-        if total <= 0:
-            return 0.0
-        return max(0.0, min(1.0, (secs(now.time()) - secs(start)) / total))
-
-    # ---- 时钟
-    def _refresh_clock(self):
-        now = datetime.now()
-        week = '一二三四五六日'[now.weekday()]
-        # 顶部与时间、周几同一行
-        self.clock_date.setText(f'{now.month}月{now.day}日')
-        self.clock_time.setText(now.strftime('%H:%M'))
-        self.clock_seconds.setText(now.strftime(':%S'))
-        self.clock_week.setText(f'星期{week}')
-
-    def _refresh_sidebar_text(self):
-        cfg = load_user_settings()
-        school = cfg.get('school_name', '')
-        klass = cfg.get('class_full_name', '')
-        # 顶部通栏空间足够，直接显示完整学校/班级名
-        self.school_lbl.setText(school)
-        self._class_name = klass
 
     # ---- 课表
     def _refresh_schedule(self):
@@ -1194,51 +1243,6 @@ class MainV2(QWidget):
                 if str(model.index(r, c).data()) == name:
                     self.main.open_app(model.index(r, c))
                     return
-
-    # ---- 倒计时
-    def _refresh_countdowns(self):
-        cfg = load_user_settings()
-        items = (cfg.get('countdowns') or [])[:MAX_COUNTDOWNS_SHOWN]
-        now = datetime.now()
-        sig = (now.date(), tuple((c.get('label', ''), c.get('date', '')) for c in items))
-        if sig == getattr(self, '_cd_sig', None):
-            return
-        self._cd_sig = sig
-
-        while self._cd_box.count():
-            item = self._cd_box.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.deleteLater()
-
-        for cd in items:
-            label = cd.get('label', '目标')
-            try:
-                target = datetime.strptime(cd.get('date', ''), '%Y-%m-%d')
-                days = (target.date() - now.date()).days
-            except Exception:                    # noqa: BLE001
-                days = '—'
-            box = QWidget()
-            box.setObjectName('v2CdItem')
-            box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            v = QHBoxLayout(box)
-            v.setContentsMargins(0, 0, 0, 0)
-            v.setSpacing(4)
-            l1 = QLabel(f'距{label}')
-            l1.setObjectName('v2CdLabel')
-            l1.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            num = QLabel(str(days))
-            num.setObjectName('v2CdValue')
-            num.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            unit = QLabel('天')
-            unit.setObjectName('v2CdUnit')
-            unit.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-            v.addWidget(l1)
-            v.addWidget(num)
-            v.addWidget(unit)
-            self._cd_box.addWidget(box)
-
 
     # ---- 消息
     def _sync_message_buttons(self):

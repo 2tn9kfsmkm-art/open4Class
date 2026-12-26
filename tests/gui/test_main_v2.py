@@ -522,6 +522,53 @@ def test_display_preferences_and_normal_restore(display_window, qtbot):
     assert cfg['last_fullscreen'] is True
 
 
+def test_desktop_bar_lifecycle(display_window, qtbot, monkeypatch):
+    from ui.window.desktop_bar import DesktopBar
+    from ui.window.mini_window import MiniController
+
+    class FakeShell:
+        registered = False
+        callback = 0xC001
+        taskbar_created = 0xC002
+
+        def reserve(self, hwnd, width, height):
+            self.registered = True
+            return (0, 0, width, height)
+
+        def remove(self, hwnd):
+            self.registered = False
+
+    win, _ = display_window
+    win.show_startup_mode()
+    qtbot.waitExposed(win)
+    shell = FakeShell()
+    mini = win.mini = MiniController(win._today_courses, lambda: [],
+                                    win._today_lesson_times, win._restore_from_mini)
+    mini.desktop = DesktopBar(win, shell)
+    qtbot.addWidget(mini.desktop)
+    mini.configure_desktop(win, True)
+    monkeypatch.setattr('ui.component.winutil.foreground_is_fullscreen', lambda: False)
+    win.showMinimized()
+    win._poll_mini()
+    assert shell.registered and mini.desktop.isVisible() and mini.chip.isVisible()
+    assert not mini.legacy_bar.isVisible()
+    assert mini.desktop.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    monkeypatch.setattr('ui.component.winutil.foreground_is_fullscreen', lambda: True)
+    win._poll_mini()
+    assert not shell.registered and not mini.desktop.isVisible()
+    assert mini.chip.isVisible()
+    monkeypatch.setattr('ui.component.winutil.foreground_is_fullscreen', lambda: False)
+    win._poll_mini()
+    assert shell.registered
+    mini.chip.clicked.emit()
+    assert not shell.registered and not mini.is_visible()
+    assert win.isFullScreen() and not win.isMinimized()
+    mini.configure_desktop(win, False)
+    mini.show_all()
+    assert mini.legacy_bar.isVisible() and not shell.registered
+    mini.hide_all()
+
+
 class TestStartMenuAnchor:
     def test_menu_uses_visible_v2_sidebar(self, monkeypatch):
         from ui.window.main_window import Main
