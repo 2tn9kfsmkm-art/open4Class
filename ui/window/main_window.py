@@ -369,7 +369,6 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
         if self.isMinimized():
             if not mini.is_visible():
-                self._remember_window_state()
                 log('poll', 'minimized -> show_all')
                 mini.show_all()
             return self._refresh_reminder_placement()
@@ -389,7 +388,6 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 前面开个小窗口、点开始菜单都不该把它弄没。
         if not mini.is_visible() and not is_shell_foreground() \
                 and foreground_covers_screen():
-            self._remember_window_state()
             mini.show_all()
         self._refresh_reminder_placement()
 
@@ -404,6 +402,36 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             return [str(v) for v in df.iloc[:, 0].tolist()]
         except Exception:                       # noqa: BLE001
             return []
+
+    def show_startup_mode(self):
+        cfg = load_user_settings()
+        mode = cfg.get('startup_display', 'fullscreen')
+        fullscreen = mode == 'fullscreen' or (
+            mode == 'remember' and cfg.get('last_fullscreen', True))
+        self._before_fullscreen_maximized = True
+        if getattr(self, '_v2', None) is not None and fullscreen:
+            self.showFullScreen()
+        else:
+            self.showMaximized()
+
+    def remember_display_mode(self):
+        cfg = load_user_settings()
+        if cfg.get('startup_display') == 'remember':
+            cfg['last_fullscreen'] = (getattr(self, '_was_fullscreen', False)
+                                      if self.isMinimized() else self.isFullScreen())
+            try:
+                save_user_settings(cfg)
+            except OSError as exc:
+                log('display', f'无法保存全屏状态：{exc}')
+
+    def toggle_fullscreen(self):
+        if not self.isFullScreen():
+            self._before_fullscreen_maximized = self.isMaximized()
+            self.showFullScreen()
+        elif getattr(self, '_before_fullscreen_maximized', True):
+            self.showMaximized()
+        else:
+            self.showNormal()
 
     def _restore_from_mini(self):
         log('restore', f'enter minimized={self.isMinimized()} '
@@ -423,11 +451,13 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 modal = widget
                 break
 
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-        if getattr(self, '_was_maximized', False):
-            self.showMaximized()
-        else:
-            self.showNormal()
+        if self.isMinimized():
+            if getattr(self, '_was_fullscreen', self.isFullScreen()):
+                self.showFullScreen()
+            elif getattr(self, '_was_maximized', False):
+                self.showMaximized()
+            else:
+                self.showNormal()
 
         if modal is not None:
             log('restore', 'raise modal')
@@ -435,11 +465,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             modal.activateWindow()
             return
 
-        force_foreground(self, maximize=getattr(self, '_was_maximized', True))
-
-    def _remember_window_state(self):
-        """显示悬浮层前记住主窗口是不是最大化，回来时才能还原。"""
-        self._was_maximized = self.isMaximized()
+        force_foreground(self, maximize=self.isMaximized())
 
     def _visible_modal(self):
         """当前属于主窗口的可见模态对话框（设置、向导等）。"""
@@ -455,6 +481,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            if self.isMinimized() and not event.oldState() & Qt.WindowState.WindowMinimized:
+                self._was_fullscreen = bool(event.oldState() & Qt.WindowState.WindowFullScreen)
+                self._was_maximized = bool(event.oldState() & Qt.WindowState.WindowMaximized)
             modal = self._visible_modal()
             log('state', f'minimized={self.isMinimized()} '
                          f'active={self.isActiveWindow()} '
@@ -469,7 +498,6 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 QTimer.singleShot(0, self._restore_from_mini)
                 return
             if self.isMinimized():
-                self._remember_window_state()
                 # 用 singleShot 让窗口状态先落定，再摆悬浮窗
                 QTimer.singleShot(0, mini.show_all)
                 QTimer.singleShot(0, self._refresh_reminder_placement)
@@ -640,6 +668,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         menu = StartMenu(
             on_settings=lambda: self.open_settings(),
             on_minimize=lambda: self.showMinimized(),
+            on_fullscreen=(lambda: self.toggle_fullscreen()) if v2 is not None else None,
             on_quit=lambda: self.quit_app(),
             parent=self,
         )

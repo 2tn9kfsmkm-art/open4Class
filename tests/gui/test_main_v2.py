@@ -440,6 +440,79 @@ class TestLayoutDetails:
         assert len(positions) == 1
 
 
+@pytest.fixture
+def display_window(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMainWindow
+    from ui.window import main_window as mod
+    from ui.window.main_v2 import install_v2_layout
+
+    class DisplayWindow(mod.Main):
+        def __init__(self):
+            QMainWindow.__init__(self)
+            self.setCentralWidget(QWidget())
+            self._really_quit = True
+            self.data = {}
+            self.resize(1200, 800)
+            install_v2_layout(self)
+
+        resizeEvent = QMainWindow.resizeEvent
+        _today_courses = FakeMain._today_courses
+        _today_lesson_times = FakeMain._today_lesson_times
+
+    settings = {}
+    monkeypatch.setattr(mod, 'load_user_settings', lambda: settings.copy())
+    monkeypatch.setattr(mod, 'save_user_settings', settings.update)
+    monkeypatch.setattr(mod, 'force_foreground', lambda *a, **kw: None)
+    win = DisplayWindow()
+    qtbot.addWidget(win)
+    return win, settings
+
+
+def test_fullscreen_controls_and_restore(display_window, qtbot):
+    win, _ = display_window
+    win.show_startup_mode()
+    qtbot.waitExposed(win)
+    win.activateWindow()
+    qtbot.waitUntil(win.isActiveWindow)
+    assert win.isFullScreen()
+    qtbot.keyClick(win, Qt.Key.Key_Escape)
+    assert win.isFullScreen()
+    qtbot.keyClick(win, Qt.Key.Key_F11)
+    assert win.isMaximized()
+    bar = win._v2._top_bar
+    qtbot.mouseDClick(win._v2.clock_time, Qt.MouseButton.LeftButton)
+    assert not win.isFullScreen()
+    qtbot.mouseDClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(3, bar.height() // 2))
+    assert win.isFullScreen()
+    win.showMinimized()
+    win._restore_from_mini()
+    assert win.isFullScreen() and not win.isMinimized()
+    win.open_start_menu()
+    button = next(b for b in win._start_menu.buttons if b.text() == '退出全屏')
+    button.click()
+    assert win.isMaximized()
+
+
+def test_display_preferences_and_normal_restore(display_window, qtbot):
+    win, cfg = display_window
+    cfg['startup_display'] = 'maximized'
+    win.show_startup_mode()
+    assert win.isMaximized()
+    win.showNormal()
+    win.toggle_fullscreen()
+    win.toggle_fullscreen()
+    assert not win.isFullScreen() and not win.isMaximized()
+    cfg['startup_display'] = 'remember'
+    win.remember_display_mode()
+    assert cfg['last_fullscreen'] is False
+    win.show_startup_mode()
+    assert win.isMaximized()
+    win.toggle_fullscreen()
+    win.showMinimized()
+    win.remember_display_mode()
+    assert cfg['last_fullscreen'] is True
+
+
 class TestStartMenuAnchor:
     def test_menu_uses_visible_v2_sidebar(self, monkeypatch):
         from ui.window.main_window import Main

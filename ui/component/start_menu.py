@@ -1,4 +1,4 @@
-"""侧栏「开始菜单」：点学校 logo 后整块盖住侧栏的三个选项。
+"""侧栏「开始菜单」：点学校 logo 后整块盖住侧栏。
 
 不圆角、不留边，按钮贴着底部，像 Windows 开始菜单那样占满整个侧栏区域。
 """
@@ -9,11 +9,8 @@ from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from ui.tokens import COLORS
 
-_ITEMS = ('设置', '最小化', '退出程序')
-
-
 class StartMenu(QWidget):
-    def __init__(self, on_settings, on_minimize, on_quit, parent=None):
+    def __init__(self, on_settings, on_minimize, on_quit, parent=None, on_fullscreen=None):
         super().__init__(parent)
         # Popup：点外面自动关闭；不做圆角，铺满侧栏
         self.setWindowFlags(
@@ -26,7 +23,11 @@ class StartMenu(QWidget):
         layout.addStretch(1)          # 按钮贴着底部
 
         self.buttons = []
-        for text, slot in zip(_ITEMS, (on_settings, on_minimize, on_quit)):
+        items = [('设置', on_settings), ('最小化', on_minimize), ('退出程序', on_quit)]
+        if on_fullscreen:
+            label = '退出全屏' if parent.isFullScreen() else '全屏显示'
+            items.insert(1, (label, on_fullscreen))
+        for text, slot in items:
             btn = QPushButton(text)
             btn.setMinimumHeight(56)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -1097,6 +1097,12 @@ class GeneralWidget(SettingsWidgetBase):
         logo_row.addStretch(1)
         layout.addRow('学校图标：', logo_row)
 
+        self.startup_display = QComboBox()
+        self.startup_display.addItem('全屏启动', 'fullscreen')
+        self.startup_display.addItem('最大化启动', 'maximized')
+        self.startup_display.addItem('记住上次状态', 'remember')
+        layout.addRow('启动显示：', self.startup_display)
+
         btn_row = QHBoxLayout()
         self.reset_btn = QPushButton('重置')
         self.save_btn = QPushButton('保存')
@@ -1433,6 +1439,8 @@ class GeneralWidget(SettingsWidgetBase):
         self.full_le.setText(cfg['class_full_name'])
         self.school_le.setText(cfg['school_name'])
         self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
+        mode = self.startup_display.findData(cfg.get('startup_display', 'fullscreen'))
+        self.startup_display.setCurrentIndex(max(0, mode))
 
         self._theme_pending = None
         self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
@@ -1458,6 +1466,7 @@ class GeneralWidget(SettingsWidgetBase):
         cfg['class_full_name'] = self.full_le.text().strip()
         cfg['school_name'] = self.school_le.text().strip()
         cfg['auto_check_update'] = self.auto_update_cb.isChecked()
+        cfg['startup_display'] = self.startup_display.currentData()
         if self._theme_pending:
             cfg['theme_color'] = self._theme_pending
         save_user_settings(cfg)

@@ -12,9 +12,12 @@ def force_foreground(win, maximize: bool = True) -> None:
 
     from PySide6.QtCore import Qt
 
-    if win.isMinimized():
+    fullscreen = win.isFullScreen()
+    if fullscreen and win.isMinimized():
+        win.showFullScreen()
+    elif win.isMinimized():
         win.showNormal()
-    if maximize:
+    if maximize and not fullscreen:
         win.showMaximized()
 
     win.raise_()
@@ -32,7 +35,8 @@ def force_foreground(win, maximize: bool = True) -> None:
         user32 = ctypes.windll.user32
         hwnd = int(win.winId())
         # SW_RESTORE(9) 会把最大化的窗口还原成普通大小，这里按需要选常量
-        user32.ShowWindow(hwnd, 3 if maximize else 9)   # SW_MAXIMIZE / SW_RESTORE
+        if not fullscreen:
+            user32.ShowWindow(hwnd, 3 if maximize else 9)   # SW_MAXIMIZE / SW_RESTORE
         user32.SetForegroundWindow(hwnd)
         user32.BringWindowToTop(hwnd)
         if user32.GetForegroundWindow() == hwnd:
@@ -54,6 +58,8 @@ def force_foreground(win, maximize: bool = True) -> None:
     except Exception:                           # noqa: BLE001
         pass
 
+    if fullscreen:
+        return
     # 兜底：短暂置顶再取消，强制系统重新排一次 Z 序
     try:
         win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)

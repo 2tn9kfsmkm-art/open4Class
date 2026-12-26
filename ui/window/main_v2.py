@@ -308,6 +308,7 @@ class MainV2(QWidget):
     def _build_top(self, grid: QGridLayout):
         """进度条上方只有一行：班级 / 日期 / 时间 / 课程状态 / 倒计时。"""
         bar = QFrame()
+        bar.mouseDoubleClickEvent = self._top_double_click
         bar.setObjectName('v2TopBar')
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._top_bar = bar
@@ -414,6 +415,15 @@ class MainV2(QWidget):
 
         # 贯穿整个窗口：跨过左栏、中栏、消息栏
         grid.addWidget(bar, 0, 0, 1, 3)
+
+    def _top_double_click(self, event):
+        target = self._top_bar.childAt(event.position().toPoint())
+        if (event.button() == Qt.MouseButton.LeftButton
+                and not isinstance(target, QLabel) and target is not self.progress):
+            self.main.toggle_fullscreen()
+            event.accept()
+        else:
+            event.ignore()
 
     def _px(self, n: int) -> int:
         """布局密度：同时考虑全局字号和窗口尺寸，不把 4K 当成放大画布。"""
@@ -1371,6 +1381,7 @@ def install_v2_layout(main):
     这样任何一步出问题，删掉这一行调用就回到 v1 界面。
     """
     from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeySequence, QShortcut
     from PySide6.QtWidgets import QWidget
 
     central = main.centralWidget()
@@ -1401,4 +1412,7 @@ def install_v2_layout(main):
     central.installEventFilter(follower)
     main._v2_follower = follower
     main._v2 = v2
+    main._fullscreen_key = QShortcut(QKeySequence('F11'), main)
+    main._fullscreen_key.setAutoRepeat(False)
+    main._fullscreen_key.activated.connect(main.toggle_fullscreen)
     return v2
