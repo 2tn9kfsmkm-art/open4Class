@@ -479,6 +479,7 @@ def test_fullscreen_controls_and_restore(display_window, qtbot):
     assert win.isFullScreen()
     qtbot.keyClick(win, Qt.Key.Key_F11)
     assert win.isMaximized()
+    qtbot.waitUntil(win.updatesEnabled)
     bar = win._v2._top_bar
     qtbot.mouseDClick(win._v2.clock_time, Qt.MouseButton.LeftButton)
     assert not win.isFullScreen()
@@ -499,9 +500,17 @@ def test_display_preferences_and_normal_restore(display_window, qtbot):
     win.show_startup_mode()
     assert win.isMaximized()
     win.showNormal()
+    qtbot.waitUntil(win.updatesEnabled)
+    area = win.screen().availableGeometry()
+    assert win.width() >= area.width() * .85
+    assert win.height() >= area.height() * .85
+    win.resize(710, 510)
+    previous = win.size()
     win.toggle_fullscreen()
     win.toggle_fullscreen()
+    qtbot.waitUntil(win.updatesEnabled)
     assert not win.isFullScreen() and not win.isMaximized()
+    assert win.size() == previous
     cfg['startup_display'] = 'remember'
     win.remember_display_mode()
     assert cfg['last_fullscreen'] is False

@@ -404,6 +404,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             return []
 
     def show_startup_mode(self):
+        # setupUi 设置的是中央控件，顶层窗口需要在首次全屏前单独指定还原尺寸。
+        area = self.screen().availableGeometry()
+        dx, dy = area.width() // 20, area.height() // 20
+        self.setGeometry(area.adjusted(dx, dy, -dx, -dy))
         cfg = load_user_settings()
         mode = cfg.get('startup_display', 'fullscreen')
         fullscreen = mode == 'fullscreen' or (
@@ -425,13 +429,27 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 log('display', f'无法保存全屏状态：{exc}')
 
     def toggle_fullscreen(self):
+        state = Qt.WindowState
         if not self.isFullScreen():
             self._before_fullscreen_maximized = self.isMaximized()
-            self.showFullScreen()
+            target = state.WindowFullScreen
         elif getattr(self, '_before_fullscreen_maximized', True):
-            self.showMaximized()
+            target = state.WindowMaximized
         else:
-            self.showNormal()
+            target = state.WindowNoState
+
+        # Windows 切换边框时会产生多次尺寸事件，等最终布局就位后再绘制。
+        self.setUpdatesEnabled(False)
+        self.setWindowState(target)
+        # 最大化的原生 resize 晚于零延时计时器，留出两个 60Hz 刷新周期。
+        QTimer.singleShot(34, self, self._finish_display_change)
+
+    def _finish_display_change(self):
+        try:
+            self.layout().activate()
+            self._v2.refresh()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _restore_from_mini(self):
         log('restore', f'enter minimized={self.isMinimized()} '
