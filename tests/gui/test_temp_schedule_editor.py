@@ -3,7 +3,7 @@
 覆盖：
 - TempScheduleEditor 行数随课表增删同步、保留已编辑值、新增行顺延；
 - collect() 校验 end > start；reset() 恢复原作息；set_times 回填；
-- TableEditor 可选 side_widget 放在左侧、按钮列右移，且不影响原有布局；
+- TableEditor 可选 side_widget 放在左侧、按钮位于底部，且不影响原有布局；
 - main_window.save_today_classlist_and_times：面板等于原作息时删覆盖，
   改了才写覆盖；时间填错时课表和作息都不落库；
 - main_window.lesson_times_for_today：今天用覆盖、明天回退周模板；
@@ -171,19 +171,20 @@ class TestTableEditorSideWidget:
         grid = dialog.gridLayout
         return grid.getItemPosition(grid.indexOf(widget))
 
-    def test_without_side_widget_layout_is_unchanged(self, qtbot):
+    def test_without_side_widget_actions_below_table(self, qtbot):
         dialog = self._make(qtbot)
         assert self._grid_pos(dialog, dialog.Onduty_tableView)[:2] == (0, 0)
-        assert self._grid_pos(dialog, dialog.save_pb)[:2] == (1, 1)
+        actions = dialog.gridLayout.itemAtPosition(1, 0).layout()
+        assert actions.itemAt(actions.count() - 1).widget() is dialog.save_pb
 
-    def test_side_widget_on_left_buttons_shifted_right(self, qtbot):
+    def test_side_widget_on_left_buttons_below(self, qtbot):
         side = FakeSide()
         dialog = self._make(qtbot, side=side)
 
         assert self._grid_pos(dialog, side)[:2] == (0, 0)
         assert self._grid_pos(dialog, dialog.Onduty_tableView)[:2] == (0, 1)
-        assert self._grid_pos(dialog, dialog.save_pb)[:2] == (1, 2)
-        assert self._grid_pos(dialog, dialog.cancel_pb)[:2] == (2, 2)
+        actions = dialog.gridLayout.itemAtPosition(1, 0).layout()
+        assert actions.indexOf(dialog.save_pb) > actions.indexOf(dialog.cancel_pb) >= 0
         assert side.row_counts == [2]      # 构造时对齐一次
 
     def test_add_and_delete_row_syncs_side_widget(self, qtbot):
@@ -304,9 +305,9 @@ def _assert_geometry_sane(dialog, side, where=''):
         _assert_time_edit_shows_hhmm(start, f'{where} 第{index + 1}节开始')
         _assert_time_edit_shows_hhmm(end, f'{where} 第{index + 1}节结束')
 
-    # 3) 侧栏 | 表格 | 按钮 从左到右，不重叠且都在窗口内
+    # 3) 侧栏与表格并排，按钮在下方，不重叠且都在窗口内
     assert side.geometry().right() < table.geometry().x(), where
-    assert table.geometry().right() < dialog.save_pb.geometry().x(), where
+    assert table.geometry().bottom() < dialog.save_pb.geometry().top(), where
     assert table.geometry().right() <= window_width, where
     for button in (dialog.save_pb, dialog.cancel_pb,
                    dialog.more_pb, dialog.delete_pb):
@@ -327,6 +328,21 @@ class TestSideWidgetGeometry:
         _assert_geometry_sane(dialog, side, '初始')
         assert dialog.Onduty_tableView.width() > 0
         assert side.width() >= side.minimumWidth()
+
+    def test_time_rows_and_courses_scroll_together(self, qtbot):
+        dialog, side = _build_schedule_dialog(qtbot, rows=11)
+        table = dialog.Onduty_tableView
+        for change in (dialog._add_row, dialog._delete_last_row):
+            change()
+            _resize(dialog, 1000, 260)
+            for i, row in enumerate(side._row_widgets, 1):
+                assert row.height() == table.rowHeight(i)
+            bar = table.verticalScrollBar()
+            assert bar.maximum() > 0
+            bar.setValue(80)
+            assert side._scroll.verticalScrollBar().value() == bar.value()
+            side._scroll.verticalScrollBar().setValue(0)
+            assert bar.value() == 0
 
     def test_1141_width_side_does_not_expand(self, qtbot):
         dialog, side = _build_schedule_dialog(qtbot)

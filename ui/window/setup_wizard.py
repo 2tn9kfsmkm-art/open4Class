@@ -869,14 +869,12 @@ class SetupWizard(QDialog):
         step_layout.setSpacing(2)
 
         title = QLabel('首次设置')
-        title.setStyleSheet(
-            'color: white; font-size: 15pt; font-weight: bold; padding: 0 18px 16px 18px;')
+        title.setObjectName('stepTitle')
         step_layout.addWidget(title)
 
         self.step_labels = []
         for name in self.STEPS:
             lbl = QLabel(name)
-            lbl.setStyleSheet('color: rgba(255,255,255,140); font-size: 12pt; padding: 8px 18px;')
             step_layout.addWidget(lbl)
             self.step_labels.append(lbl)
         step_layout.addStretch(1)
@@ -922,13 +920,10 @@ class SetupWizard(QDialog):
 
     def _refresh_steps(self):
         for i, lbl in enumerate(self.step_labels):
-            if i == self.current:
-                lbl.setStyleSheet('color: white; font-size: 12pt; font-weight: bold;'
-                                  'padding: 8px 18px; background: rgba(255,255,255,30);')
-            elif i < self.current:
-                lbl.setStyleSheet('color: rgba(255,255,255,230); font-size: 12pt; padding: 8px 18px;')
-            else:
-                lbl.setStyleSheet('color: rgba(255,255,255,120); font-size: 12pt; padding: 8px 18px;')
+            lbl.setProperty('currentStep', i == self.current)
+            lbl.style().unpolish(lbl)
+            lbl.style().polish(lbl)
+            lbl.update()
 
     def _on_back(self):
         if self.current > 0:

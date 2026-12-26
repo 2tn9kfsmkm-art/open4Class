@@ -1,5 +1,5 @@
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QMessageBox, QHeaderView,
-                             QSizePolicy, QTableView)
+                             QSizePolicy, QTableView, QHBoxLayout, QLabel)
 from PySide6.QtCore import Qt, QDate, QModelIndex
 from PySide6.QtGui import QDropEvent
 from pandas import DataFrame, read_csv, concat
@@ -30,7 +30,8 @@ class TableEditor(QDialog, wn_Onduty):
         col_min_width=None,
         row_ops=False,
         on_save=None,
-        side_widget=None):
+        side_widget=None,
+        day_label=None):
 
         super().__init__()
         self.setupUi(self)
@@ -47,11 +48,9 @@ class TableEditor(QDialog, wn_Onduty):
         self.col_min_width = col_min_width
         self.on_save = on_save
 
-        # 可选的左侧面板（课表窗口用它放「临时作息」）。
-        # 默认 None：值日/其他使用方的窗口布局保持原样。
         self.side_widget = side_widget
-        if side_widget is not None:
-            self._install_side_widget(side_widget)
+        self._daily = day_label is not None
+        self._layout_editor(day_label)
 
         if isinstance(data, DataFrame):
             self.data = PandasQItemModel(data=data)
@@ -136,6 +135,7 @@ class TableEditor(QDialog, wn_Onduty):
             self.more_pb.clicked.connect(self._add_row)
 
             self.delete_pb.setText('删除末行')
+            self.delete_pb.setProperty('danger', True)
             self.delete_pb.setVisible(True)
             self.delete_pb.clicked.connect(self._delete_last_row)
         else:
@@ -144,26 +144,46 @@ class TableEditor(QDialog, wn_Onduty):
 
         # 左侧面板与表格行数对齐（调用方通常已经对齐，这里兜底）
         self._sync_side_widget_rows()
+        if self._daily or self.side_widget is not None:
+            self.ensurePolished()
+            if self.extraHeader and hasattr(self.side_widget, 'bind_table'):
+                self.side_widget.bind_table(self.Onduty_tableView)
+            self.resize(self.sizeHint())
 
-    def _install_side_widget(self, side_widget):
-        """把可选面板插到表格左边，右侧按钮列整体右移一列。
-
-        Ui 文件里表格在 (0, 0)、按钮在 (0..5, 1)；这里把表格挪到第 1 列、
-        按钮挪到第 2 列，再把面板放进第 0 列（纵向和表格一样高）。
-        """
+    def _layout_editor(self, day_label):
         grid = self.gridLayout
-        grid.removeWidget(self.Onduty_tableView)
-        grid.addWidget(self.Onduty_tableView, 0, 1, 6, 1)
-
-        buttons = (self.history_pb, self.save_pb, self.cancel_pb,
-                   self.more_pb, self.fill_pb, self.delete_pb)
-        for row, button in enumerate(buttons):
+        grid.setContentsMargins(20, 18, 20, 18)
+        grid.setSpacing(16)
+        table = self.Onduty_tableView
+        grid.removeWidget(table)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        for button in (self.more_pb, self.delete_pb, self.save_pb, self.cancel_pb,
+                       self.history_pb, self.fill_pb):
             grid.removeWidget(button)
-            grid.addWidget(button, row, 2, 1, 1)
 
-        grid.addWidget(side_widget, 0, 0, 6, 1)
-        grid.setColumnStretch(0, 0)      # 面板按自身大小
-        grid.setColumnStretch(1, 1)      # 表格占剩余宽度
+        col = int(self.side_widget is not None)
+        if self.side_widget is not None:
+            grid.addWidget(self.side_widget, 0, 0)
+            grid.setColumnStretch(0, 0)
+        if self._daily:
+            heading = QLabel(f'今日值日  ·  {day_label}')
+            heading.setObjectName('auxHeading')
+            grid.addWidget(heading, 0, 0)
+        row = int(self._daily)
+        grid.addWidget(table, row, col)
+        grid.setColumnStretch(col, 1)
+        grid.setRowStretch(row, 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(10)
+        actions.addWidget(self.more_pb)
+        actions.addWidget(self.delete_pb)
+        actions.addStretch(1)
+        actions.addWidget(self.cancel_pb)
+        actions.addWidget(self.save_pb)
+        grid.addLayout(actions, row + 1, 0, 1, col + 1)
 
     def _sync_side_widget_rows(self):
         """课表增删行后，让左侧面板的行数跟着变（没有面板时什么也不做）。"""
@@ -177,22 +197,35 @@ class TableEditor(QDialog, wn_Onduty):
         setter(self.model_Table._df.shape[0])
 
     def _allow_table_growth(self):
-        """有左侧面板时取消表格的固定尺寸，让表格吸收整窗多出来的空间。
-
-        原来 ``resize_to_lines`` / ``_apply_fixed_size`` 用 ``setFixedSize``
-        把表格钉死在"内容大小"。侧栏一旦可扩展，用户拉大窗口时多出来的
-        宽度会全被侧栏吃掉（表格保持 129 宽、时间控件被挤到只显示小时）。
-        这里保留内容尺寸作为**最小**尺寸，放开最大尺寸并设为 Expanding，
-        多出来的宽高就落在表格所在的列上。
-        """
-        if self.side_widget is None:
+        # 单日值日和临时课表填满可用宽度，未来多日值日仍按可见列数滚动。
+        if self.side_widget is None and not self._daily:
             return
         table = self.Onduty_tableView
-        content = table.size()      # 刚由 setFixedSize 算好的固定尺寸
-        table.setMinimumSize(content)
         table.setMaximumSize(_GROW_MAX, _GROW_MAX)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding,
-                            QSizePolicy.Policy.Expanding)
+        table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        unit = table.fontMetrics().height()
+        table.setMinimumSize(8 * unit + 24, min(table.height(), 5 * unit))
+        header = table.horizontalHeader()
+        header.setMinimumSectionSize(max(self.col_min_width or 0, 4 * unit))
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        table.verticalHeader().setMinimumSectionSize(unit + 18)
+        table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        if not hasattr(self, 'model_Table') or (self.side_widget is None and not self._daily):
+            return hint
+        table = self.Onduty_tableView
+        unit = table.fontMetrics().height()
+        rows = self.model_Table.rowCount()
+        height = rows * (unit + 18) + 2 * table.frameWidth()
+        if self.side_widget is not None:
+            height = max(height, self.side_widget.sizeHint().height(),
+                         table.verticalHeader().length() + 2 * table.frameWidth())
+        hint.setHeight(self.minimumSizeHint().height() - table.minimumHeight() + height)
+        width = 17 * unit if self._daily else self.side_widget.minimumWidth() + 13 * unit
+        hint.setWidth(max(width, self.minimumSizeHint().width()))
+        return hint.boundedTo(self.screen().availableGeometry().size() * .90)
 
     def setAcceptSimple(self, _accept: bool):
         self.acceptSimple = _accept
@@ -213,8 +246,8 @@ class TableEditor(QDialog, wn_Onduty):
         self.model_Table.concat([new_row], ignore_index=True)
         self.is_saved = False
         self.setWindowTitle(self.title)
-        self._refresh_fixed_size()
         self._sync_side_widget_rows()
+        self._refresh_fixed_size()
 
     def _delete_last_row(self):
         """删除最后一行（至少保留一行）。"""
@@ -228,8 +261,8 @@ class TableEditor(QDialog, wn_Onduty):
             self.model_Table.endResetModel()
         self.is_saved = False
         self.setWindowTitle(self.title)
-        self._refresh_fixed_size()
         self._sync_side_widget_rows()
+        self._refresh_fixed_size()
 
     def _refresh_fixed_size(self):
         """行数变化后重新计算窗口大小，避免新行被裁掉。"""
@@ -242,6 +275,10 @@ class TableEditor(QDialog, wn_Onduty):
             tv._apply_fixed_size(rows, cols)
         # 有侧栏时同样要放开固定尺寸，否则加/删行后又变回"侧栏抢宽度"
         self._allow_table_growth()
+        if hasattr(self.side_widget, 'align_rows'):
+            self.side_widget.align_rows()
+        if self._daily or self.side_widget is not None:
+            self.resize(self.width(), self.sizeHint().height())
 
     def on_finish(self):
         """完成：保存并关闭。"""

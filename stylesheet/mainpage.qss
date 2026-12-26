@@ -261,7 +261,18 @@ QDialog QWidget#auxSidebar {
     border-right: 1px solid #DFE3E8;
 }
 QDialog #auxSidebar QLabel, QDialog #wizardSteps QLabel { background: transparent; }
-QDialog #wizardSteps { background: @ink-accent; }
+QDialog #wizardSteps { background: @primary; }
+QDialog #wizardSteps QLabel { color: @ink; font-size: 12pt; padding: 8px 18px; }
+QDialog #wizardSteps QLabel#stepTitle { font-size: 15pt; font-weight: bold; padding-bottom: 16px; }
+QDialog #wizardSteps QLabel[currentStep="true"] {
+    font-weight: bold; background: @primary-soft; color: @ink-accent;
+}
+QDialog QTableView#Onduty_tableView {
+    alternate-background-color: #F6F8FA; selection-background-color: @primary-soft;
+}
+QDialog QTableView#Onduty_tableView::item { padding: 5px 12px; }
+QDialog QTableView#Onduty_tableView::item:selected { border: 1px solid @primary; }
+QDialog QTableView#Onduty_tableView QComboBox { padding: 0 6px; }
 QDialog QFrame#CloudCard QLabel { background: transparent; }
 QDialog QScrollBar::add-page, QDialog QScrollBar::sub-page { background: transparent; }
 QDialog QScrollBar::handle:vertical { background: #C7CED7; margin: 0 4px; border-radius: 6px; }

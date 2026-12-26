@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 
 from core.schedule import DEFAULT_LESSON_TIMES
-from ui.tokens import COLORS
 
 SLOT_MINUTES = 40                 # 新增一节默认的时长（分钟）
 _MAX_SLOT_MINUTES = 180           # 上一节时长离谱时不照抄，退回默认 40 分钟
@@ -140,11 +139,8 @@ class TempScheduleEditor(QWidget):
         title_font = self.title_l.font()
         title_font.setBold(True)
         self.title_l.setFont(title_font)
-        layout.addWidget(self.title_l)
-
-        self.hint_l = QLabel('只影响今天，不改周模板', self)
-        self.hint_l.setStyleSheet(f"color: {COLORS['neutral-500']};")
-        layout.addWidget(self.hint_l)
+        self.title_l.setToolTip('只影响今天，不改周模板')
+        self._table = None
 
         self._scroll = QScrollArea(self)
         self._scroll.setWidgetResizable(True)
@@ -154,14 +150,19 @@ class TempScheduleEditor(QWidget):
         self._content = QWidget(self._scroll)
         self._rows_layout = QVBoxLayout(self._content)
         self._rows_layout.setContentsMargins(0, 0, 4, 0)
-        self._rows_layout.setSpacing(ROW_SPACING)
+        self._rows_layout.setSpacing(0)
+        self._heading = QWidget()
+        header = QHBoxLayout(self._heading)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.addWidget(self.title_l, 1)
+        self._rows_layout.addWidget(self._heading)
         self._rows_layout.addStretch(1)
         self._scroll.setWidget(self._content)
         layout.addWidget(self._scroll, 1)
 
         self.reset_btn = QPushButton('恢复原作息', self)
         self.reset_btn.clicked.connect(self.reset)
-        layout.addWidget(self.reset_btn)
+        header.addWidget(self.reset_btn)
 
         # 侧栏宽度完全由字体动态算（见 _apply_dynamic_width）：
         # 横向不无限 Expand，窗口拉大时多余宽度留给表格；纵向跟着表格长高。
@@ -170,6 +171,40 @@ class TempScheduleEditor(QWidget):
         self._apply_slots(fill_slots(DEFAULT_LESSON_TIMES, rows))
 
     # ---------- 字体 / 宽度 ----------
+    def bind_table(self, table):
+        # 日期行和时间栏标题一起滚动，缩小窗口时两边仍对齐。
+        self._table = table
+        frame = table.frameWidth()
+        self.layout().setContentsMargins(0, frame, 8, frame)
+        table.setVerticalScrollMode(table.ScrollMode.ScrollPerPixel)
+        left = self._scroll.verticalScrollBar()
+        right = table.verticalScrollBar()
+        left.valueChanged.connect(right.setValue)
+        right.valueChanged.connect(left.setValue)
+        self.align_rows()
+
+    def align_rows(self):
+        table = self._table
+        if table is None or not table.model().rowCount():
+            return
+        header = table.verticalHeader()
+        header.setSectionResizeMode(header.ResizeMode.Fixed)
+        height = max(header.minimumSectionSize(), self._heading.sizeHint().height() + 8)
+        self._heading.setFixedHeight(height)
+        table.setRowHeight(0, height)
+        for i, row in enumerate(self._row_widgets, 1):
+            height = max(header.minimumSectionSize(), row.sizeHint().height() + ROW_SPACING)
+            row.setFixedHeight(height)
+            table.setRowHeight(i, height)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        # QScrollArea 默认只为部分内容预留空间。首开时尽量展示所有节次。
+        if hasattr(self, '_rows_layout'):
+            hint.setHeight(hint.height() - self._scroll.sizeHint().height()
+                           + self._rows_layout.sizeHint().height())
+        return hint
+
     def _time_min_width(self) -> int:
         """当前字体下 QTimeEdit 的最小宽度（没有行时用一份临时控件量）。"""
         if self._rows:
@@ -231,6 +266,7 @@ class TempScheduleEditor(QWidget):
         needed = self._row_required_width() + self._chrome_width()
         self.setMinimumWidth(needed)
         self.setMaximumWidth(needed + SIDE_WIDTH_EXTRA)
+        self.align_rows()
 
     def changeEvent(self, event):
         super().changeEvent(event)

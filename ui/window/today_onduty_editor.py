@@ -72,6 +72,7 @@ class TodayOndutyEditor(TableEditor):
             DataFrame({day: values}),
             extraHeader=False,
             title=TODAY_ONDUTY_TITLE,
+            day_label=day,
             filter=names_list,
             content_filter=_content_filter,
             default_simple=False,
