@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import QDateTime, Qt
+from ui.component.date_picker import DateButton
+from ui.component.time_picker import ScheduleTimeEdit
 from PySide6.QtWidgets import (
-    QDateTimeEdit, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -67,15 +69,17 @@ class MessageManager(QDialog):
         self.title_edit.setPlaceholderText('消息标题')
         self.author_edit = QLineEdit()
         self.author_edit.setPlaceholderText('发布者，可留空')
-        self.time_edit = QDateTimeEdit()
-        self.time_edit.setCalendarPopup(True)
-        self.time_edit.setDisplayFormat('yyyy-MM-dd HH:mm')
+        self.date_edit = DateButton(QDateTime.currentDateTime().date())
+        self.time_edit = ScheduleTimeEdit('发布时间')
+        when = QHBoxLayout()
+        when.addWidget(self.date_edit)
+        when.addWidget(self.time_edit)
         form.addWidget(QLabel('标题'), 0, 0)
         form.addWidget(self.title_edit, 1, 0, 1, 2)
         form.addWidget(QLabel('发布者'), 2, 0)
         form.addWidget(QLabel('发布时间'), 2, 1)
         form.addWidget(self.author_edit, 3, 0)
-        form.addWidget(self.time_edit, 3, 1)
+        form.addLayout(when, 3, 1)
         form.setColumnStretch(0, 1)
         rv.addLayout(form)
 
@@ -151,9 +155,9 @@ class MessageManager(QDialog):
         self.title_edit.setText(message.title)
         self.author_edit.setText(message.author)
         self.body_edit.setPlainText(message.body)
-        self.time_edit.setDateTime(QDateTime.fromString(
-            message.created_at.strftime('%Y-%m-%d %H:%M:%S'),
-            'yyyy-MM-dd HH:mm:ss'))
+        when = QDateTime(message.created_at)
+        self.date_edit.setDate(when.date())
+        self.time_edit.setTime(when.time())
         self.del_btn.setEnabled(True)
 
     # ------------------------------------------------------------------
@@ -163,7 +167,9 @@ class MessageManager(QDialog):
         self.title_edit.clear()
         self.author_edit.clear()
         self.body_edit.clear()
-        self.time_edit.setDateTime(QDateTime.currentDateTime())
+        now = QDateTime.currentDateTime()
+        self.date_edit.setDate(now.date())
+        self.time_edit.setTime(now.time())
         self.del_btn.setEnabled(False)
         self.title_edit.setFocus()
 
@@ -175,7 +181,7 @@ class MessageManager(QDialog):
             return
         if not title:
             title = body.splitlines()[0][:40]
-        when = self.time_edit.dateTime().toPython()
+        when = QDateTime(self.date_edit.date(), self.time_edit.time()).toPython()
         if not isinstance(when, datetime):
             when = datetime.now()
         try:

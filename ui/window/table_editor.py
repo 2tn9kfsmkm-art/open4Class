@@ -352,6 +352,12 @@ class TableEditor(QDialog, wn_Onduty):
         for i in range(n_sync):
             data_df.iloc[:, i] = model_df.iloc[:n_rows_model, i].values
 
+        if self.extraHeader and self.title_filter is QDateEditDelegate:
+            columns = list(model_df.columns[:n_sync]) + list(data_df.columns[n_sync:])
+            if len(set(columns)) != len(columns):
+                raise ValueError('值日日期不能重复')
+            data_df.columns = columns
+
         if self.savepath:
             data_df.to_csv(self.savepath, header=True, index=False)
         if self.on_save is not None:

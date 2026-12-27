@@ -7,6 +7,7 @@
     SetupWizard.run()       首次启动时调用，返回是否完成
 """
 
+from ui.component.date_picker import DateButton
 from ui.component.switch import Switch
 from PySide6.QtCore import QTime
 
@@ -16,7 +17,6 @@ from PySide6.QtGui import QPixmap, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDateEdit,
     QDialog,
     QFileDialog, QColorDialog,
     QFormLayout,
@@ -549,9 +549,7 @@ class OndutyPage(_Page):
         self.mode_cb.addItems(['按名单顺序轮值', '按分组轮值', '暂时不生成，稍后自己设置'])
         form.addRow('生成方式：', self.mode_cb)
 
-        self.start_de = QDateEdit(QDate.currentDate())
-        self.start_de.setCalendarPopup(True)
-        self.start_de.setDisplayFormat('yyyy-MM-dd')
+        self.start_de = DateButton(QDate.currentDate())
         form.addRow('起始日期：', self.start_de)
 
         self.weeks_sb = QSpinBox()

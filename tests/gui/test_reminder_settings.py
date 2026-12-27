@@ -140,7 +140,7 @@ class TestBeforeAfterEditing:
     def test_clock_page_is_still_separate(self):
         editor = self._editor(2)
         assert editor.params.currentWidget() is editor.clock_page
-        editor.times_le.setText('07:30')
+        assert editor.time_fields[0].text() == '07:30'
         trigger = editor._collect()['trigger']
         assert trigger['kind'] == R.KIND_CLOCK
         assert trigger['times'] == ['07:30']
@@ -161,7 +161,8 @@ class TestExpiredOnceWarning:
         editor = ReminderEditor()
         editor.title_le.setText('测试')
         editor.kind_cb.setCurrentIndex(2)        # 自定义时刻
-        editor.times_le.setText(moment_hhmm)
+        from PySide6.QtCore import QTime
+        editor.time_fields[0].setTime(QTime.fromString(moment_hhmm, 'HH:mm'))
         editor.repeat_cb.setCurrentIndex(3)      # 只这一次
         editor.once_de.setDate(QDate(2020, 1, 1))
         return editor

@@ -2,12 +2,14 @@
 
 from datetime import datetime
 
+from ui.component.date_picker import DateButton
 from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QTime, Qt
+from ui.component.time_picker import ScheduleTimeEdit, TimePicker
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget, QAbstractItemView, QHeaderView,
 )
 
@@ -15,7 +17,7 @@ from config import load_user_settings, save_user_settings
 from core.reminder import (
     DEFAULT_AUTO_SECONDS, KIND_AFTER, KIND_BEFORE, KIND_CLOCK, MAX_OFFSET_MINUTES,
     MAX_REMINDERS, MODE_AUTO, MODE_CONFIRM, REPEAT_DAILY, REPEAT_ONCE,
-    REPEAT_WEEKDAYS, REPEAT_WEEKLY, TIME_FORMAT, UNCONFIRMED_DROP,
+    REPEAT_WEEKDAYS, REPEAT_WEEKLY, UNCONFIRMED_DROP,
     UNCONFIRMED_KEEP, UNCONFIRMED_REPEAT, default_reminders, describe_dismiss,
     describe_trigger, new_reminder, normalize_all, normalize_reminder,
     parse_hhmm, weekday_label,
@@ -145,10 +147,22 @@ class ReminderEditor(QDialog):
         box = QVBoxLayout(page)
         box.setContentsMargins(0, 0, 0, 0)
 
-        self.times_le = QLineEdit()
-        self.times_le.setPlaceholderText('多个时间用逗号隔开，例如：07:30, 12:10')
-        box.addWidget(QLabel('时间点（24 小时制）：'))
-        box.addWidget(self.times_le)
+        time_header = QHBoxLayout()
+        time_header.addWidget(QLabel('提醒时间'), 1)
+        self.add_time_btn = QPushButton('添加时间')
+        self.add_time_btn.clicked.connect(self._add_time)
+        time_header.addWidget(self.add_time_btn)
+        box.addLayout(time_header)
+        self.time_scroll = QScrollArea()
+        self.time_scroll.setWidgetResizable(True)
+        self.time_scroll.setFrameShape(QScrollArea.NoFrame)
+        holder = QWidget()
+        self.time_rows = QVBoxLayout(holder)
+        self.time_rows.setContentsMargins(0, 0, 0, 0)
+        self.time_rows.setSpacing(6)
+        self.time_rows.setAlignment(Qt.AlignTop)
+        self.time_scroll.setWidget(holder)
+        box.addWidget(self.time_scroll)
 
         self.repeat_cb = QComboBox()
         self.repeat_cb.addItems(['每天', '仅工作日', '每周指定几天', '只这一次'])
@@ -166,11 +180,48 @@ class ReminderEditor(QDialog):
         weekday_row.addStretch(1)
         box.addWidget(self.weekday_box)
 
-        self.once_de = QDateEdit(QDate.currentDate())
-        self.once_de.setCalendarPopup(True)
-        self.once_de.setDisplayFormat('yyyy-MM-dd')
+        self.once_de = DateButton(QDate.currentDate())
         box.addWidget(self.once_de)
         return page
+
+    def _add_time(self):
+        picker = TimePicker(self.time_fields[-1].time(), '添加提醒时间', self)
+        if picker.exec() == QDialog.Accepted:
+            self._append_time(picker.time())
+            self.time_scroll.ensureWidgetVisible(self.time_fields[-1])
+        picker.deleteLater()
+
+    def _append_time(self, time):
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        field = ScheduleTimeEdit('提醒时间')
+        field.setTime(time)
+        line.addWidget(field, 1)
+        remove = QPushButton('删除')
+        remove.setProperty('danger', True)
+        line.addWidget(remove)
+        self.time_fields.append(field)
+        self.remove_time_buttons.append(remove)
+        self.time_rows.addWidget(row)
+
+        def delete_time():
+            self.time_fields.remove(field)
+            self.remove_time_buttons.remove(remove)
+            self.time_rows.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+            self._sync_times()
+
+        remove.clicked.connect(delete_time)
+        self._sync_times()
+
+    def _sync_times(self):
+        count = len(self.time_fields)
+        for button in self.remove_time_buttons:
+            button.setEnabled(count > 1)
+        height = self.time_fields[0].parentWidget().sizeHint().height()
+        self.time_scroll.setFixedHeight((height + 6) * min(3, count))
 
     # ---------- 数据 <-> 控件 ----------
     def _fill(self, reminder):
@@ -187,7 +238,10 @@ class ReminderEditor(QDialog):
         for index, cb in enumerate(self.period_cbs, 1):
             cb.setChecked(periods == 'all' or index in periods)
 
-        self.times_le.setText('、'.join(trigger.get('times') or []))
+        self.time_fields = []
+        self.remove_time_buttons = []
+        for text in trigger.get('times') or ['07:30']:
+            self._append_time(QTime.fromString(text, 'HH:mm'))
         repeat = trigger.get('repeat') or {}
         repeat_type = repeat.get('type') or REPEAT_DAILY
         self.repeat_cb.setCurrentIndex(
@@ -269,19 +323,8 @@ class ReminderEditor(QDialog):
         times = []
         repeat = {'type': REPEAT_DAILY, 'weekdays': [], 'date': ''}
         if kind == KIND_CLOCK:
-            for piece in self.times_le.text().replace('，', ',').replace('、', ',').split(','):
-                moment = parse_hhmm(piece)
-                if moment is None:
-                    QMessageBox.warning(
-                        self, '时间写错了',
-                        f'「{piece.strip()}」不像时间，请写成 07:30 这样。')
-                    return None
-                text = moment.strftime(TIME_FORMAT)
-                if text not in times:
-                    times.append(text)
-            if not times:
-                QMessageBox.warning(self, '还没填时间', '至少写一个时间，比如 07:30。')
-                return None
+            times = list(dict.fromkeys(field.time().toString('HH:mm')
+                                       for field in self.time_fields))
             repeat_type = (REPEAT_DAILY, REPEAT_WEEKDAYS,
                            REPEAT_WEEKLY, REPEAT_ONCE)[self.repeat_cb.currentIndex()]
             weekdays = [i for i, cb in enumerate(self.weekday_cbs, 1)

@@ -3,13 +3,14 @@ from datetime import datetime
 from collections import Counter
 from functools import partial
 
+from ui.component.date_picker import DateButton
 from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
 from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QSpinBox, QDoubleSpinBox, QCheckBox,
     QToolButton,
-    QDateEdit, QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
+    QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QFrame,
     QAbstractItemView, QHeaderView, QComboBox, QSizePolicy, QTextEdit,
     QInputDialog, QColorDialog,
@@ -73,10 +74,8 @@ class OndutySpawnWidget(SettingsWidgetBase):
 
         # 起始日期可以是任意工作日；周末自动顺延到下一个周一
         default_start = next_workday(datetime.now().date())
-        self.start_date_de = QDateEdit(
+        self.start_date_de = DateButton(
             QDate(default_start.year, default_start.month, default_start.day))
-        self.start_date_de.setCalendarPopup(True)
-        self.start_date_de.setDisplayFormat('yyyy-MM-dd')
         self.start_date_de.setToolTip(
             '可以是周一到周五的任意一天；选到周末会自动从下个周一开始')
         self.layout_form.addRow('起始日期：', self.start_date_de)
@@ -531,6 +530,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
 
     def _open_editor(self):
         from ui.window.table_editor import TableEditor
+        from ui.component.dropable_table import QDateEditDelegate
         from tools.PandasQModel import PandasQItemModel
         store = shared_store()
         try:
@@ -542,7 +542,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
             # 高度按实际行数（+1 表头行）算，不再写死 6 行：6 人/天时能看到全部
             show_size = f'{df.shape[0] + 1}x5'
             editor = TableEditor(
-                model, title='直接编辑未来值日',
+                model, title='直接编辑未来值日', title_filter=QDateEditDelegate,
                 savepath=FILE_DIR + '未来值日.csv', extraHeader=True,
                 default_simple=False, show_size=show_size,
                 on_save=store.save_onduty,
@@ -1707,7 +1707,7 @@ class CountdownWidget(SettingsWidgetBase):
         layout.addWidget(self.hint)
 
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(['名称', '日期 (YYYY-MM-DD)', '启用'])
+        self.table.setHorizontalHeaderLabels(['名称', '日期（点击选择）', '启用'])
         self.table.setItemDelegateForColumn(2, SwitchDelegate(self.table))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -1749,6 +1749,16 @@ class CountdownWidget(SettingsWidgetBase):
         self.hint.setText('按列表顺序显示已开启的倒计时。' if enabled else
                           '已关闭全部倒计时。重新打开后，将按下方开关恢复显示。')
 
+    def _set_date(self, row, text):
+        item = QTableWidgetItem(text)
+        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.table.setItem(row, 1, item)
+        button = DateButton(QDate.fromString(text, Qt.ISODate))
+        if not button.date().isValid():
+            button.setText('选择日期')
+        button.dateChanged.connect(lambda date: item.setText(date.toString(Qt.ISODate)))
+        self.table.setCellWidget(row, 1, button)
+
     def _set_enabled(self, row, enabled):
         flag = QTableWidgetItem()
         flag.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
@@ -1764,7 +1774,7 @@ class CountdownWidget(SettingsWidgetBase):
         self.table.insertRow(r)
         self._set_enabled(r, True)
         self.table.setItem(r, 0, QTableWidgetItem('新倒计时'))
-        self.table.setItem(r, 1, QTableWidgetItem(datetime.now().strftime('%Y-%m-%d')))
+        self._set_date(r, QDate.currentDate().toString(Qt.ISODate))
 
     def _on_del(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
@@ -1783,7 +1793,10 @@ class CountdownWidget(SettingsWidgetBase):
         self.table.removeRow(r)
         self.table.insertRow(target)
         for c, cell in enumerate(cells):
-            self.table.setItem(target, c, cell)
+            if c == 1:
+                self._set_date(target, cell.text())
+            else:
+                self.table.setItem(target, c, cell)
         self.table.selectRow(target)
 
     def _load(self):
@@ -1797,7 +1810,7 @@ class CountdownWidget(SettingsWidgetBase):
             self.table.insertRow(r)
             self._set_enabled(r, cd.get('enabled', True))
             self.table.setItem(r, 0, QTableWidgetItem(cd.get('label', '')))
-            self.table.setItem(r, 1, QTableWidgetItem(cd.get('date', '')))
+            self._set_date(r, cd.get('date', ''))
 
     def reset(self):
         self._load()
@@ -1816,7 +1829,7 @@ class CountdownWidget(SettingsWidgetBase):
             except ValueError:
                 QMessageBox.warning(
                     self, '保存失败',
-                    f'第 {r + 1} 行日期格式错误："{date}"，应为 YYYY-MM-DD')
+                    f'第 {r + 1} 行日期格式错误："{date}"，请重新选择日期')
                 return
             enabled = self.table.item(r, 2).checkState() == Qt.Checked
             items.append({'label': label, 'date': date, 'enabled': enabled})
@@ -2106,7 +2119,7 @@ class SettingsDialog(QDialog):
         parts = []
         for child in widget.findChildren(QLineEdit):
             parts.append(('line', child.text()))
-        for cls in (QSpinBox, QDoubleSpinBox, QDateEdit):
+        for cls in (QSpinBox, QDoubleSpinBox, DateButton):
             for child in widget.findChildren(cls):
                 parts.append((cls.__name__, child.text()))
         for child in widget.findChildren(QComboBox):

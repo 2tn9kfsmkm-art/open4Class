@@ -125,19 +125,17 @@ class QDateEditDelegate(QtWidgets.QStyledItemDelegate):
         self.items = items
 
     def createEditor(self, parent, option, index):
-        editor = QtWidgets.QDateEdit(parent)
-        editor.setDisplayFormat('yyyy-MM-dd')
-        return editor
-
-    def setEditorData(self, editor, index):
-        if editor is None:
-            return
-        value = index.model().data(index, QtCore.Qt.ItemDataRole.EditRole)
-        editor.setDate(QtCore.QDate.fromString(value, 'yyyy-MM-dd'))
-
-    def setModelData(self, editor, model, index):
-        value = editor.date().toString('yyyy-MM-dd')
-        model.setData(index, value, QtCore.Qt.ItemDataRole.EditRole)
+        from ui.component.date_picker import DatePicker
+        value = str(index.data(QtCore.Qt.EditRole))
+        date = DatePicker.choose(QtCore.QDate.fromString(value, QtCore.Qt.ISODate), parent)
+        if date is not None:
+            text = date.toString(QtCore.Qt.ISODate)
+            if text != value:
+                if text in index.model().getHeader():
+                    QtWidgets.QMessageBox.warning(parent, '日期重复', '该日期已有值日安排，请选择其他日期。')
+                else:
+                    index.model().setData(index, text, QtCore.Qt.EditRole)
+        return None
 
 
 class ListViewedQCompleter(QtWidgets.QCompleter):
