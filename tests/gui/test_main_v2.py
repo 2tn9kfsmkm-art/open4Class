@@ -168,6 +168,33 @@ class TestLiveSettings:
 
 
 class TestAppGrid:
+    def test_4k_icons_and_logo_scale_with_window(self, v2, qtbot):
+        v2.parentWidget().resize(3840, 2160)
+        v2.resize(3840, 2160)
+        qtbot.wait(20)
+        v2.refresh()
+        qtbot.wait(20)
+        tiles = [tile for tile in v2.findChildren(QToolButton, 'v2App') if tile.isVisible()]
+        assert tiles
+        for tile in tiles:
+            size = tile.iconSize()
+            assert size.width() > 100
+            assert tile.icon().pixmap(size).width() == size.width()
+        assert v2.logo_lbl.pixmap().height() > 100
+
+    @pytest.mark.parametrize('name', ['WPS', '希沃白板'])
+    def test_fallback_glyph_has_clear_margins(self, qtbot, name):
+        from ui.window.main_v2 import _IconTile
+
+        tile = _IconTile(name, '', 0, icon_px=130)
+        qtbot.addWidget(tile)
+        image = tile.icon().pixmap(tile.iconSize()).toImage()
+        pixels = [(x, y) for x in range(image.width()) for y in range(image.height())
+                  if image.pixelColor(x, y).red() > 230]
+        assert pixels
+        assert all(8 <= x < image.width() - 8 and 8 <= y < image.height() - 8
+                   for x, y in pixels)
+
     def test_missing_exe_falls_back_to_letter_icon(self, qapp):
         from ui.window.main_v2 import _IconTile
 

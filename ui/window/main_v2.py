@@ -106,22 +106,38 @@ class _IconTile(QToolButton):
             except Exception:                # noqa: BLE001
                 icon = QIcon()
 
-        col = self._PALETTE[index % len(self._PALETTE)]
         if icon.isNull():
-            pix = QPixmap(64, 64)
+            # 用像素绘制高分辨率备用图，字符与底图共用坐标，不受系统 DPI 影响。
+            from PySide6.QtGui import QPainterPath
+            edge = max(256, icon_px)
+            pix = QPixmap(edge, edge)
             pix.fill(Qt.GlobalColor.transparent)
-            from PySide6.QtGui import QColor, QPainter, QFont
             p = QPainter(pix)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setBrush(QColor(col))
+            p.setBrush(QColor(self._PALETTE[index % len(self._PALETTE)]))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(0, 0, 64, 64, 14, 14)
-            p.setPen(QColor('#FFFFFF'))
-            f = QFont(); f.setPointSize(22); f.setBold(True)
-            p.setFont(f)
-            p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, _letters(name))
+            radius = edge * .22
+            p.drawRoundedRect(pix.rect(), radius, radius)
+            font = self.font()
+            font.setPixelSize(edge)
+            font.setBold(True)
+            glyph = QPainterPath()
+            glyph.addText(0, 0, font, _letters(name) or '?')
+            bounds = glyph.boundingRect()
+            if not bounds.isEmpty():
+                scale = min(edge * .77 / bounds.width(), edge * .67 / bounds.height())
+                p.translate(edge / 2, edge / 2)
+                p.scale(scale, scale)
+                p.translate(-bounds.center())
+                p.fillPath(glyph, QColor('#FFFFFF'))
             p.end()
             icon = QIcon(pix)
+        else:
+            # 系统图标可能只有 32/48 像素，QIcon 默认不会主动放大。
+            pix = icon.pixmap(icon_px, icon_px)
+            if not pix.isNull() and max(pix.width(), pix.height()) < icon_px:
+                icon = QIcon(pix.scaled(icon_px, icon_px, Qt.KeepAspectRatio,
+                                         Qt.SmoothTransformation))
         self.setIcon(icon)
         self.setIconSize(QSize(icon_px, icon_px))
         self.setText(name)
@@ -1207,10 +1223,11 @@ class MainV2(TopStripMixin, QWidget):
         gh.setContentsMargins(0, 0, 0, 0)
         gh.setSpacing(6)
         slot = (viewport.height() - 2 * gh.verticalSpacing()) // 3
-        icon_px = max(24, min(64, self._px(56), slot - self._px(30)))
         available = max(1, viewport.width())
         cell_w = max(
             56, (available - (columns - 1) * gh.horizontalSpacing()) // columns)
+        # 图标按实际窗口高度缩放，保留三行和应用名称所需空间。
+        icon_px = max(18, min(round(self.height() * .06), cell_w - 12, slot))
         for col in range(columns):
             gh.setColumnStretch(col, 1)
             gh.setColumnMinimumWidth(col, cell_w)
@@ -1226,7 +1243,7 @@ class MainV2(TopStripMixin, QWidget):
         for tile in tiles:
             tile.ensurePolished()
             overhead = tile.sizeHint().height() - icon_px
-            size = max(18, min(self._px(56), 64, slot - overhead))
+            size = max(18, min(icon_px, slot - overhead))
             tile.setIconSize(QSize(size, size))
         row_h = max((tile.sizeHint().height() for tile in tiles), default=icon_px)
         for i in range(3):
@@ -1355,7 +1372,7 @@ class MainV2(TopStripMixin, QWidget):
         path = school_logo_path()
         # 校徽放在左侧红栏底部，宽度跟随导航栏，高度受窗口高度限制
         width = max(96, self.sidebar.width() - 32)
-        max_h = max(40, min(self._px(72), int(self.height() * 0.06)))
+        max_h = max(40, int(self.height() * .06))
         key = (path, width, max_h)
         if not force and key == self._logo_key:
             return
