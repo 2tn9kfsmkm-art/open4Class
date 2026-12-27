@@ -321,6 +321,16 @@ QDialog QTableView, QDialog QListWidget {
     gridline-color: #E8EBEF; selection-background-color: @primary-soft;
     selection-color: @ink-accent;
 }
+/* 表格选中区域在焦点移到操作按钮后仍然可见。 */
+QDialog QTableWidget::item:selected, QDialog QTableWidget::item:selected:!active,
+QDialog QTableWidget QPushButton[rowSelected="true"] {
+    background: @ink-accent;
+    color: white;
+    border-color: @ink-accent;
+}
+QDialog QTableWidget QPushButton[rowSelected="true"]:hover {
+    border-color: white;
+}
 QDialog QHeaderView::section {
     background: #F6F7F9; color: #485566; padding: 4px;
     border: none; border-bottom: 1px solid #DFE3E8; font-weight: bold;

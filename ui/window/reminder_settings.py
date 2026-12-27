@@ -508,7 +508,7 @@ class ReminderSettingsWidget(SettingsWidgetBase):
                     describe_dismiss(item['dismiss'])))
                 flag = QTableWidgetItem('')
                 flag.setFlags(Qt.ItemFlag.ItemIsUserCheckable
-                              | Qt.ItemFlag.ItemIsEnabled)
+                              | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 flag.setCheckState(Qt.CheckState.Checked if item['enabled']
                                    else Qt.CheckState.Unchecked)
                 table.setItem(row, 3, flag)

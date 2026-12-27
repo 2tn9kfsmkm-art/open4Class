@@ -65,3 +65,30 @@ def test_countdown_cell_padding_does_not_toggle(qtbot, monkeypatch):
     qtbot.mousePress(table.viewport(), Qt.LeftButton, pos=padding)
     qtbot.mouseRelease(table.viewport(), Qt.LeftButton, pos=rect.center())
     assert item.checkState() == Qt.Checked
+
+
+def test_countdown_highlight_tracks_date_selection_and_move(qtbot, monkeypatch):
+    from ui.component.date_picker import DatePicker
+
+    cfg = {'countdowns': [{'label': n, 'date': '2027-06-07'} for n in ('高考', '春考')]}
+    monkeypatch.setattr(settings_window, 'load_user_settings', lambda: dict(cfg))
+    monkeypatch.setattr(DatePicker, 'choose', lambda *args: None)
+    page = settings_window.CountdownWidget()
+    qtbot.addWidget(page)
+    page.show()
+    table = page.table
+    qtbot.mouseClick(table.viewport(), Qt.LeftButton,
+                     pos=table.visualItemRect(table.item(0, 0)).center())
+    assert table.selectionModel().isRowSelected(0)
+    assert table.cellWidget(0, 1).property('rowSelected')
+    table.cellWidget(1, 1).click()
+    page.up_btn.setFocus()
+    assert table.selectionModel().isRowSelected(1)
+    assert not table.cellWidget(0, 1).property('rowSelected')
+    assert table.cellWidget(1, 1).property('rowSelected')
+    page.up_btn.click()
+    assert table.item(0, 0).text() == '春考'
+    assert table.cellWidget(0, 1).property('rowSelected')
+    table.clearSelection()
+    assert not table.cellWidget(0, 1).property('rowSelected')
+    assert table.item(0, 2).checkState() == Qt.Checked

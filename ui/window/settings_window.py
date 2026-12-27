@@ -1707,6 +1707,8 @@ class CountdownWidget(SettingsWidgetBase):
         layout.addWidget(self.hint)
 
         self.table = QTableWidget(0, 3)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.itemSelectionChanged.connect(self._highlight_dates)
         self.table.setHorizontalHeaderLabels(['名称', '日期（点击选择）', '启用'])
         self.table.setItemDelegateForColumn(2, SwitchDelegate(self.table))
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
@@ -1749,6 +1751,18 @@ class CountdownWidget(SettingsWidgetBase):
         self.hint.setText('按列表顺序显示已开启的倒计时。' if enabled else
                           '已关闭全部倒计时。重新打开后，将按下方开关恢复显示。')
 
+    def _highlight_dates(self):
+        # 日期按钮覆盖单元格，选中状态跟随所在行，不能只看键盘焦点。
+        for row in range(self.table.rowCount()):
+            button = self.table.cellWidget(row, 1)
+            if button is not None:
+                selected = self.table.selectionModel().isRowSelected(row)
+                if button.property('rowSelected') != selected:
+                    button.setProperty('rowSelected', selected)
+                    button.style().unpolish(button)
+                    button.style().polish(button)
+                    button.update()
+
     def _set_date(self, row, text):
         item = QTableWidgetItem(text)
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1756,6 +1770,7 @@ class CountdownWidget(SettingsWidgetBase):
         button = DateButton(QDate.fromString(text, Qt.ISODate))
         if not button.date().isValid():
             button.setText('选择日期')
+        button.pressed.connect(lambda: self.table.selectRow(item.row()))
         button.dateChanged.connect(lambda date: item.setText(date.toString(Qt.ISODate)))
         self.table.setCellWidget(row, 1, button)
 

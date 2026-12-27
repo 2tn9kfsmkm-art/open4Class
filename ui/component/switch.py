@@ -108,10 +108,16 @@ class SwitchDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         painter.save()
+        rect = self._indicator(option)
         if option.state & QStyle.State_Selected:
-            painter.fillRect(option.rect, option.palette.highlight())
+            painter.fillRect(option.rect, QColor(tokens.accent_text()))
+            # 深色主题下也要让开关轮廓与整行高亮分开。
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(Qt.white)
+            painter.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), rect.height() / 2, rect.height() / 2)
         painter.setFont(option.font)
-        _draw_switch(painter, self._indicator(option),
+        _draw_switch(painter, rect,
                      index.data(Qt.CheckStateRole) == Qt.Checked.value)
         painter.restore()
 
