@@ -168,6 +168,17 @@ class TestLiveSettings:
 
 
 class TestAppGrid:
+    def test_single_click_launches_once(self, v2, qtbot, monkeypatch):
+        launched = []
+        monkeypatch.setattr(v2, '_launch_app', launched.append)
+        tiles = lambda: [t for t in v2.findChildren(QToolButton, 'v2App') if t.isVisible()]
+        qtbot.waitUntil(lambda: bool(tiles()))
+        tile = tiles()[0]
+        qtbot.mouseClick(tile, Qt.LeftButton)
+        assert launched == [tile.app_name]
+        assert any(label.text() == '单击图标即可启动'
+                   for label in v2._app_frame.findChildren(QLabel, 'v2PanelSub'))
+
     def test_4k_icons_and_logo_scale_with_window(self, v2, qtbot):
         v2.parentWidget().resize(3840, 2160)
         v2.resize(3840, 2160)
@@ -644,6 +655,13 @@ class TestStartMenuAnchor:
 
 
 class TestProgressBar:
+    @pytest.mark.parametrize('width, expected', [(1920, 10), (3840, 20)])
+    def test_progress_thickness(self, v2, width, expected):
+        v2.resize(width, width * 9 // 16)
+        v2._fit_top_bar()
+        assert v2.progress.height() == expected
+
+
     def test_range_matches_percentage(self, v2):
         assert v2.progress.minimum() == 0
         assert v2.progress.maximum() == 100

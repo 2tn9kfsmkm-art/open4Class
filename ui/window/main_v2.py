@@ -431,7 +431,8 @@ class TopStripMixin:
             self._top_bar.setStyleSheet(''.join(
                 f'QLabel#v2{key} {{ font-size: {size * factor:.1f}pt; }}'
                 for key, size in sizes.items()))
-            self.progress.setFixedHeight(self._px(5))
+            # 进度条按窗口宽度缩放，避免 4K 大字号补偿反而把它压细。
+            self.progress.setFixedHeight(max(8, min(20, round(width / 192))))
             for label, sample in ((self.clock_time, '88:88'), (self.clock_seconds, ':88')):
                 label.ensurePolished()
                 label.setFixedWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
@@ -788,7 +789,7 @@ class MainV2(TopStripMixin, QWidget):
         self._duty_frame, self._duty_box, self._duty_scroll = _panel(
             '值日生', '今日安排', grid=True)
         self._app_frame, self._app_box, self._app_scroll = _panel(
-            '应用', '双击图标即可启动')
+            '应用', '单击图标即可启动')
         self._app_frame.setObjectName('v2AppPanel')
         # 扣除底部点名区后按固定比例分配，名单变化不移动应用入口。
         box.addWidget(self._duty_frame, 55)
