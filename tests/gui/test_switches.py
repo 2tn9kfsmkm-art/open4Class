@@ -1,4 +1,6 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+
+from ui.component.switch import ChoiceBox, Switch
 
 from config import visible_countdowns
 from ui.window import settings_window
@@ -32,3 +34,34 @@ def test_countdown_switches_preserve_order_and_data(qtbot, monkeypatch):
     page.save()
     assert len(cfg['countdowns']) == 2
     assert len(visible_countdowns(cfg)) == 1
+
+
+def test_click_only_visible_control(qtbot):
+    for cls in (Switch, ChoiceBox):
+        field = cls('显示倒计时')
+        qtbot.addWidget(field)
+        field.resize(900, field.sizeHint().height())
+        field.show()
+        y = field.height() // 2
+        for x in (field.sizeHint().width() - 20, 600):
+            qtbot.mouseClick(field, Qt.LeftButton, pos=QPoint(x, y))
+            assert not field.isChecked()
+        qtbot.mouseClick(field, Qt.LeftButton, pos=QPoint(18, y))
+        assert field.isChecked()
+
+
+def test_countdown_cell_padding_does_not_toggle(qtbot, monkeypatch):
+    monkeypatch.setattr(settings_window, 'load_user_settings',
+                        lambda: {'countdowns': [{'label': '高考', 'date': '2027-06-07'}]})
+    page = settings_window.CountdownWidget()
+    qtbot.addWidget(page)
+    page.show()
+    table = page.table
+    item = table.item(0, 2)
+    rect = table.visualItemRect(item)
+    padding = QPoint(rect.left() + 3, rect.center().y())
+    qtbot.mouseClick(table.viewport(), Qt.LeftButton, pos=padding)
+    assert item.checkState() == Qt.Checked
+    qtbot.mousePress(table.viewport(), Qt.LeftButton, pos=padding)
+    qtbot.mouseRelease(table.viewport(), Qt.LeftButton, pos=rect.center())
+    assert item.checkState() == Qt.Checked
