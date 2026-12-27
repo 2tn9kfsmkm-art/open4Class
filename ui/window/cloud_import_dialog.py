@@ -11,10 +11,10 @@
 
 from __future__ import annotations
 
+from ui.component.switch import Switch
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -106,7 +106,7 @@ class CloudImportDialog(QDialog):
         self.password_edit.setMaxLength(20)
         form.addRow('传输密码：', self.password_edit)
 
-        self.show_pw_cb = QCheckBox('显示密码')
+        self.show_pw_cb = Switch('显示密码')
         self.show_pw_cb.toggled.connect(self._toggle_password)
         form.addRow('', self.show_pw_cb)
         root.addLayout(form)

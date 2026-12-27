@@ -167,6 +167,7 @@ DEFAULT_USER_SETTINGS = {
     'onduty_daily_template': ['扫', '扫', '擦', '排', '理'],
     'lesson_times': DEFAULT_LESSON_TIMES,
     'countdowns': DEFAULT_COUNTDOWNS,
+    'countdowns_enabled': True,
     'theme_color': '#9B0D14',
     # 自动更新：只在安装版生效；每天最多查一次；跳过某个版本后不再自动提示
     'auto_check_update': True,
@@ -179,6 +180,12 @@ DEFAULT_USER_SETTINGS = {
     'reminder_sound': False,
     'reminders_paused': False,
 }
+
+
+def visible_countdowns(cfg):
+    if not cfg.get('countdowns_enabled', True):
+        return []
+    return [item for item in cfg.get('countdowns') or [] if item.get('enabled', True)]
 
 
 def load_user_settings() -> dict:

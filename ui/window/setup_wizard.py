@@ -7,6 +7,7 @@
     SetupWizard.run()       首次启动时调用，返回是否完成
 """
 
+from ui.component.switch import Switch
 from PySide6.QtCore import QTime
 
 from pandas import DataFrame, read_csv
@@ -14,7 +15,6 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QPixmap, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -570,7 +570,7 @@ class OndutyPage(_Page):
         self.jobs_le = QLineEdit(','.join(cfg.get('onduty_daily_template') or ['扫', '扫', '擦', '排', '理']))
         form.addRow('职务模板：', self.jobs_le)
 
-        self.skip_weekend_cb = QCheckBox('跳过周末（只排周一至周五）')
+        self.skip_weekend_cb = Switch('跳过周末（只排周一至周五）')
         self.skip_weekend_cb.setChecked(True)
         form.addRow('', self.skip_weekend_cb)
 

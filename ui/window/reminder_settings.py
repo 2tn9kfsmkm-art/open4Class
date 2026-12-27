@@ -2,9 +2,10 @@
 
 from datetime import datetime
 
+from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget, QAbstractItemView, QHeaderView,
@@ -124,7 +125,7 @@ class ReminderEditor(QDialog):
         row.addStretch(1)
         box.addLayout(row)
 
-        self.all_periods_cb = QCheckBox('全部节次')
+        self.all_periods_cb = Switch('全部节次')
         self.all_periods_cb.setChecked(True)
         self.all_periods_cb.toggled.connect(self._on_all_periods)
         box.addWidget(self.all_periods_cb)
@@ -132,7 +133,7 @@ class ReminderEditor(QDialog):
         grid = QGridLayout()
         self.period_cbs = []
         for index in range(10):
-            cb = QCheckBox(f'第 {index + 1} 节')
+            cb = ChoiceBox(f'第 {index + 1} 节')
             cb.setEnabled(False)
             self.period_cbs.append(cb)
             grid.addWidget(cb, index // 5, index % 5)
@@ -159,7 +160,7 @@ class ReminderEditor(QDialog):
         weekday_row.setContentsMargins(0, 0, 0, 0)
         self.weekday_cbs = []
         for index in range(1, 8):
-            cb = QCheckBox('一二三四五六日'[index - 1])
+            cb = ChoiceBox('一二三四五六日'[index - 1])
             self.weekday_cbs.append(cb)
             weekday_row.addWidget(cb)
         weekday_row.addStretch(1)
@@ -365,9 +366,9 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         self._filling = False          # 重建表格时屏蔽 itemChanged，避免误存
 
         top = QHBoxLayout()
-        self.sound_cb = QCheckBox('启用提示音')
+        self.sound_cb = Switch('启用提示音')
         self.sound_cb.setToolTip('默认关闭；开启后到点会响一声')
-        self.paused_cb = QCheckBox('暂停全部提醒')
+        self.paused_cb = Switch('暂停全部提醒')
         self.paused_cb.setToolTip('考试、放假时用，暂停期间不弹卡片')
         top.addWidget(self.sound_cb)
         top.addWidget(self.paused_cb)
@@ -387,7 +388,9 @@ class ReminderSettingsWidget(SettingsWidgetBase):
             2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(
             3, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setItemDelegateForColumn(3, SwitchDelegate(self.table))
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setMinimumSectionSize(44)
         self.table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(

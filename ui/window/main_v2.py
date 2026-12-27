@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from config import load_user_settings, save_user_settings, school_logo_path
+from config import load_user_settings, save_user_settings, school_logo_path, visible_countdowns
 
 MAX_COUNTDOWNS_SHOWN = 3
 MESSAGE_SIZES = (14, 17, 20, 24)
@@ -562,7 +562,7 @@ class TopStripMixin:
     # ---- 倒计时
     def _refresh_countdowns(self):
         cfg = load_user_settings()
-        items = (cfg.get('countdowns') or [])[:MAX_COUNTDOWNS_SHOWN]
+        items = visible_countdowns(cfg)[:MAX_COUNTDOWNS_SHOWN]
         now = datetime.now()
         sig = (now.date(), tuple((c.get('label', ''), c.get('date', '')) for c in items))
         if sig == getattr(self, '_cd_sig', None):

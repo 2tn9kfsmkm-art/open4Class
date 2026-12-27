@@ -3,8 +3,9 @@ from datetime import datetime
 from collections import Counter
 from functools import partial
 
+from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
 from PySide6.QtWidgets import (
-    QCheckBox, QDialogButtonBox,
+    QDialogButtonBox,
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QSpinBox, QDoubleSpinBox, QCheckBox,
     QToolButton,
@@ -136,7 +137,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.jobs_le = QLineEdit(','.join(cfg['onduty_daily_template']))
         self.layout_form.addRow('职务模板：', self.jobs_le)
 
-        self.skip_weekend_cb = QCheckBox('跳过周末（周一至周五）')
+        self.skip_weekend_cb = Switch('跳过周末（周一至周五）')
         self.skip_weekend_cb.setChecked(True)
         self.layout_form.addRow('', self.skip_weekend_cb)
 
@@ -146,7 +147,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.start_hint.setStyleSheet('color: #666666; font-size: 10pt;')
         self.layout_form.addRow('', self.start_hint)
 
-        self.overwrite_cb = QCheckBox('覆盖现有值日表')
+        self.overwrite_cb = Switch('覆盖现有值日表')
         self.layout_form.addRow('', self.overwrite_cb)
 
         layout.addLayout(self.layout_form)
@@ -231,7 +232,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
             '注意：若与人数不互质，可能有部分人永远轮不到（统计会预警）')
         adv.addRow('轮换步长：', self.stride_sb)
 
-        self.shuffle_cb = QCheckBox('生成前随机打乱（名单/组内顺序）')
+        self.shuffle_cb = Switch('生成前随机打乱（名单/组内顺序）')
         adv.addRow('', self.shuffle_cb)
 
         self.seed_sb = QSpinBox()
@@ -1127,7 +1128,7 @@ class GeneralWidget(SettingsWidgetBase):
         self.startup_display.addItem('最大化启动', 'maximized')
         self.startup_display.addItem('记住上次状态', 'remember')
         layout.addRow('启动显示：', self.startup_display)
-        self.desktop_bar_cb = QCheckBox('收起主页后常驻顶栏（关闭后使用悬浮条）')
+        self.desktop_bar_cb = Switch('收起主页后常驻顶栏（关闭后使用悬浮条）')
         layout.addRow('', self.desktop_bar_cb)
 
         btn_row = QHBoxLayout()
@@ -1144,7 +1145,7 @@ class GeneralWidget(SettingsWidgetBase):
 
         # ---------- 更新 ----------
         layout = section('更新')
-        self.auto_update_cb = QCheckBox('启动时自动检查更新（每天最多一次）')
+        self.auto_update_cb = Switch('启动时自动检查更新（每天最多一次）')
         self.auto_update_cb.setToolTip(
             '只向 GitHub 查询最新版本号；不上传班级数据，也不在后台自动安装')
         layout.addRow('', self.auto_update_cb)
@@ -1301,7 +1302,7 @@ class GeneralWidget(SettingsWidgetBase):
             ('classlist', '课程表'),
             ('schedule', '作息时间'),
         ):
-            cb = QCheckBox(text)
+            cb = ChoiceBox(text)
             cb.setChecked(True)
             lay.addWidget(cb)
             boxes[key] = cb
@@ -1699,10 +1700,18 @@ class CountdownWidget(SettingsWidgetBase):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel('倒计时列表（显示在主界面左侧栏，顺序即显示顺序）'))
+        self.enabled_cb = Switch('显示倒计时')
+        layout.addWidget(self.enabled_cb)
+        self.hint = QLabel()
+        self.enabled_cb.toggled.connect(self._update_hint)
+        layout.addWidget(self.hint)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(['名称', '日期 (YYYY-MM-DD)'])
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(['名称', '日期 (YYYY-MM-DD)', '启用'])
+        self.table.setItemDelegateForColumn(2, SwitchDelegate(self.table))
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setMinimumSectionSize(44)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         layout.addWidget(self.table, 1)
@@ -1736,6 +1745,16 @@ class CountdownWidget(SettingsWidgetBase):
 
     MAX_COUNTDOWNS = 3
 
+    def _update_hint(self, enabled):
+        self.hint.setText('按列表顺序显示已开启的倒计时。' if enabled else
+                          '已关闭全部倒计时。重新打开后，将按下方开关恢复显示。')
+
+    def _set_enabled(self, row, enabled):
+        flag = QTableWidgetItem()
+        flag.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+        flag.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+        self.table.setItem(row, 2, flag)
+
     def _on_add(self):
         if self.table.rowCount() >= self.MAX_COUNTDOWNS:
             QMessageBox.information(
@@ -1743,6 +1762,7 @@ class CountdownWidget(SettingsWidgetBase):
             return
         r = self.table.rowCount()
         self.table.insertRow(r)
+        self._set_enabled(r, True)
         self.table.setItem(r, 0, QTableWidgetItem('新倒计时'))
         self.table.setItem(r, 1, QTableWidgetItem(datetime.now().strftime('%Y-%m-%d')))
 
@@ -1759,21 +1779,23 @@ class CountdownWidget(SettingsWidgetBase):
         target = r + delta
         if not (0 <= target < self.table.rowCount()):
             return
-        values = [self.table.item(r, c).text() if self.table.item(r, c) else ''
-                  for c in range(2)]
+        cells = [self.table.takeItem(r, c) for c in range(self.table.columnCount())]
         self.table.removeRow(r)
         self.table.insertRow(target)
-        for c, v in enumerate(values):
-            self.table.setItem(target, c, QTableWidgetItem(v))
+        for c, cell in enumerate(cells):
+            self.table.setItem(target, c, cell)
         self.table.selectRow(target)
 
     def _load(self):
         cfg = load_user_settings()
+        self.enabled_cb.setChecked(cfg.get('countdowns_enabled', True))
+        self._update_hint(self.enabled_cb.isChecked())
         data = cfg.get('countdowns') or []
         self.table.setRowCount(0)
         for cd in data:
             r = self.table.rowCount()
             self.table.insertRow(r)
+            self._set_enabled(r, cd.get('enabled', True))
             self.table.setItem(r, 0, QTableWidgetItem(cd.get('label', '')))
             self.table.setItem(r, 1, QTableWidgetItem(cd.get('date', '')))
 
@@ -1796,9 +1818,11 @@ class CountdownWidget(SettingsWidgetBase):
                     self, '保存失败',
                     f'第 {r + 1} 行日期格式错误："{date}"，应为 YYYY-MM-DD')
                 return
-            items.append({'label': label, 'date': date})
+            enabled = self.table.item(r, 2).checkState() == Qt.Checked
+            items.append({'label': label, 'date': date, 'enabled': enabled})
 
         cfg = load_user_settings()
+        cfg['countdowns_enabled'] = self.enabled_cb.isChecked()
         cfg['countdowns'] = items
         save_user_settings(cfg)
         self.changed.emit()

@@ -42,7 +42,7 @@ from core.reminder import KIND_CLOCK, REPEAT_ONCE
 from tools.PandasQModel import PandasQItemModel, q_read_csv
 from tools.qss2qt import setQss
 from config import *
-from config import load_user_settings, save_user_settings, school_logo_path
+from config import load_user_settings, save_user_settings, school_logo_path, visible_countdowns
 from data.store import shared_store
 
 
@@ -231,7 +231,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 三层窗口：主窗口 --最小化--> 悬浮窗 --20 秒--> 右下角小方块
         self.mini = MiniController(
             courses_provider=self._today_courses,
-            countdowns_provider=lambda: load_user_settings().get('countdowns'),
+            countdowns_provider=lambda: visible_countdowns(load_user_settings()),
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
@@ -602,7 +602,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         self._countdown_labels = []
 
         cfg = load_user_settings()
-        countdowns = cfg.get('countdowns') or DEFAULT_COUNTDOWNS
+        countdowns = visible_countdowns(cfg)
 
         idx_time = layout.indexOf(self.time_l)
         insert_at = idx_time + 1
@@ -627,7 +627,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             return
         now = datetime.now()
         cfg = load_user_settings()
-        countdowns = cfg.get('countdowns') or DEFAULT_COUNTDOWNS
+        countdowns = visible_countdowns(cfg)
         for lbl, cd in zip(self._countdown_labels, countdowns):
             label = cd.get('label', '目标')
             date_str = cd.get('date', '')

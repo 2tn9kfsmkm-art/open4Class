@@ -41,6 +41,13 @@ class TestAutoSave:
         assert widget.table.rowCount() == 3
         assert cfg['reminders'] is None          # 只在保存时才写入
 
+    def test_click_switch_saves_immediately(self, widget, cfg, qtbot):
+        widget.show()
+        table = widget.table
+        qtbot.mouseClick(table.viewport(), Qt.LeftButton,
+                         pos=table.visualItemRect(table.item(0, 3)).center())
+        assert cfg['reminders'][0]['enabled'] is True
+
     def test_toggle_enabled_saves_immediately(self, widget, cfg):
         widget.table.item(0, 3).setCheckState(Qt.CheckState.Checked)
         assert cfg['reminders'] is not None
