@@ -38,6 +38,12 @@ def widget(qtbot, cfg):
 
 
 class TestAutoSave:
+    def test_global_switches_autosave(self, widget, cfg):
+        widget.sound_cb.click()
+        assert cfg['reminder_sound'] is True
+        widget.paused_cb.click()
+        assert cfg['reminders_paused'] is True
+
     def test_presets_shown_when_first_run(self, widget, cfg):
         assert widget.table.rowCount() == 3
         assert cfg['reminders'] is None          # 只在保存时才写入

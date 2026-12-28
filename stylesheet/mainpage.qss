@@ -346,3 +346,12 @@ QDialog QListWidget#auxNavigation::item:hover { background: #EBEEF2; }
 QDialog QListWidget#auxNavigation::item:selected {
     background: @primary-soft; color: @ink-accent; border-left-color: @primary;
 }
+
+QDialog QFrame#settingsFooter {
+    border-top: 1px solid #DFE3E8;
+    background: white;
+}
+QDialog QFrame#settingsFooter QPushButton {
+    min-width: 72px;
+    min-height: 30px;
+}

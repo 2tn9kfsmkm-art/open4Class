@@ -129,9 +129,11 @@ class ScheduleEditor(QWidget):
             self._days[d] = rows
         self._render()
 
-    def set_times(self, mapping: dict) -> None:
-        if not mapping:
+    def set_times(self, mapping: dict, *, replace=False) -> None:
+        if not mapping and not replace:
             return
+        days = {d: [] for d in range(1, 6)} if replace else self._days.copy()
+        mapping = mapping or {}
         for weekday in range(1, 6):
             slots = mapping.get(weekday) or mapping.get(str(weekday))
             if not slots:
@@ -141,7 +143,8 @@ class ScheduleEditor(QWidget):
                 sh, sm = (int(x) for x in str(start).split(':'))
                 eh, em = (int(x) for x in str(end).split(':'))
                 rows.append((sh, sm, eh, em))
-            self._days[weekday] = rows
+            days[weekday] = rows
+        self._days = days
         self._render()
 
     def collect(self) -> dict:

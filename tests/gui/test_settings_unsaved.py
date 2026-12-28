@@ -22,6 +22,29 @@ def forget_edits(dlg):
         dlg._refresh_snapshot(name)
 
 
+def test_footer_tracks_page_changes(dialog, qtbot):
+    dialog.general_widget.short_le.setText('新班名')
+    item = dialog._nav_items['通用']
+    qtbot.waitUntil(lambda: not item.icon().isNull())
+    assert '未保存' in dialog.status_l.text()
+    dialog.navigation.setCurrentItem(dialog._nav_items['提醒'])
+    assert dialog.save_btn.isHidden() and dialog.reset_btn.isHidden()
+    assert dialog.status_l.text() == '自动保存'
+    dialog.navigation.setCurrentItem(item)
+    assert dialog.save_btn.isVisible()
+    dialog.reset_btn.click()
+    assert item.icon().isNull()
+    assert not dialog.status_l.text()
+
+
+def test_replace_empty_schedule(dialog):
+    editor = dialog.schedule_widget.editor
+    editor.set_times({2: [('12:01', '12:02')]})
+    editor.day_cb.setCurrentIndex(0)
+    editor.set_times({}, replace=True)
+    assert 2 not in editor.collect()
+
+
 def seed_schedule(dlg):
     """给作息编辑器灌入五天完整数据，当作"已保存"的基线。
 

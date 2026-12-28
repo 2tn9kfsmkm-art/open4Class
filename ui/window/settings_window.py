@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QColorDialog,
 )
 from PySide6.QtCore import Qt, QDate, Signal, QTimer
-from PySide6.QtGui import QPixmap, QIcon, QColor
+from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter
 from pandas import DataFrame, read_csv
 import pandas as pd
 
@@ -62,6 +62,8 @@ _SCHEDULE_DEFAULT_SLOT = ('07:40', '08:20')
 # Tab 1：值日生生成（现有功能 + 直接编辑按钮）
 # ============================================================
 class OndutySpawnWidget(SettingsWidgetBase):
+    config_saved = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._build_ui()
@@ -575,6 +577,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         cfg['onduty_jobs'] = enum
         cfg['onduty_daily_template'] = tpl
         save_user_settings(cfg)
+        self.config_saved.emit()
         self.changed.emit()
         notify_saved(self)
 
@@ -1669,16 +1672,19 @@ class ScheduleWidget(SettingsWidgetBase):
     def _load(self):
         try:
             store = shared_store()
-            self.editor.set_times(store.load_lesson_times())
+            times = store.load_lesson_times()
             # 节数跟课程表对齐
             rows = len(store.load_classlist())
+            self.editor.set_times(times, replace=True)
             if rows > 0:
                 self.editor.set_row_count(rows)
         except Exception as e:                  # noqa: BLE001
             print(f'[settings] 读取作息失败: {e!r}')
+            return False
+        return True
 
     def reset(self):
-        self._load()
+        return self._load()
 
     def save(self):
         shared_store().save_lesson_times(self.editor.collect())
@@ -1946,7 +1952,7 @@ class SettingsDialog(QDialog):
         order = [self.tabs.count() - 1, *range(self.tabs.count() - 1)]
         self.navigation.addItems([self.tabs.tabText(i) for i in order])
         self.navigation.ensurePolished()
-        self.navigation.setFixedWidth(self.navigation.sizeHintForColumn(0) + 42)
+        self.navigation.setFixedWidth(self.navigation.sizeHintForColumn(0) + 62)
 
         def sync_page(index):
             self.page_title.setText(self.tabs.tabText(index))
@@ -1955,13 +1961,16 @@ class SettingsDialog(QDialog):
         self.tabs.currentChanged.connect(sync_page)
         self.navigation.currentRowChanged.connect(
             lambda row: self.tabs.setCurrentIndex(order[row]) if row >= 0 else None)
-        self.navigation.setCurrentRow(0)
         self._prompting = False
         self._install_unsaved_tracking()
 
-        bottom = QHBoxLayout()
+        footer = QFrame()
+        footer.setObjectName('settingsFooter')
+        bottom = QHBoxLayout(footer)
+        self.status_l = QLabel()
+        bottom.addWidget(self.status_l)
         self.saved_l = QLabel('')
-        bottom.setContentsMargins(18, 8, 18, 12)
+        bottom.setContentsMargins(18, 12, 18, 12)
         self.saved_l.setObjectName('savedHint')
         bottom.addWidget(self.saved_l)
         # 提示 2 秒后消失；定时器挂在对话框上，窗口关闭被销毁时一起销毁，
@@ -1972,8 +1981,85 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         self.close_btn = QPushButton('关闭')
         self.close_btn.clicked.connect(self.accept)
-        bottom.addWidget(self.close_btn)
-        layout.addLayout(bottom)
+        self.reset_btn = QPushButton('重置')
+        self.reset_btn.clicked.connect(self._reset_current)
+        self.save_btn = QPushButton('保存')
+        self.save_btn.setProperty('primary', True)
+        self.save_btn.clicked.connect(self._save_current)
+        for button in (self.reset_btn, self.close_btn, self.save_btn):
+            button.setAutoDefault(False)
+            bottom.addWidget(button)
+        layout.addWidget(footer)
+        # 独立使用的页面（如向导里的课程编辑器）仍有自己的操作按钮。
+        for page in self._tab_widgets().values():
+            for attr in ('save_btn', 'reset_btn'):
+                button = getattr(page, attr, None)
+                if button is not None:
+                    button.hide()
+                    button.setAutoDefault(False)
+
+        self._nav_items = {self.tabs.tabText(i): self.navigation.item(row)
+                           for row, i in enumerate(order)}
+        mark = QPixmap(16, 16)
+        mark.fill(Qt.transparent)
+        painter = QPainter(mark)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor('#D97706'))
+        painter.drawEllipse(2, 2, 12, 12)
+        painter.end()
+        self._pending_icon = QIcon(mark)
+        self._current_name = ''
+        self.tabs.currentChanged.connect(self._switch_footer)
+        self.navigation.setCurrentRow(0)
+        # 只比较当前页，兼容动态重建的表格、作息按钮以及导入操作。
+        self._status_timer = QTimer(self)
+        self._status_timer.timeout.connect(self._update_status)
+        self._status_timer.start(400)
+
+    def _switch_footer(self, index):
+        if self._current_name:
+            self._update_status()
+        self._current_name = self.tabs.tabText(index)
+        manual = self._current_name not in ('提醒', '消息')
+        self.save_btn.setVisible(manual)
+        self.reset_btn.setVisible(manual)
+        self.save_btn.setText('保存配置' if self._current_name == '值日生生成' else '保存')
+        self._clear_saved_hint()
+        self._update_status()
+
+    def _update_status(self):
+        if not self.isVisible():
+            return
+        name = self._current_name
+        page = self._tab_widgets()[name]
+        pending = self._signature(page) != self._snapshots[name]
+        item = self._nav_items[name]
+        if item.icon().isNull() == pending:
+            item.setIcon(self._pending_icon if pending else QIcon())
+        if pending:
+            self._clear_saved_hint()
+        status = '有未保存的修改' if pending else ''
+        if name == '提醒':
+            status = '自动保存'
+        elif name == '消息':
+            status = '请在消息管理窗口中保存'
+        elif name == '值日生生成':
+            status = ' · '.join(filter(None, [status, '仅保存职务枚举和模板']))
+        self.status_l.setText(status)
+
+    def _save_current(self):
+        self._tab_widgets()[self._current_name].save()
+        self._update_status()
+
+    def _reset_current(self):
+        name = self._current_name
+        if self._tab_widgets()[name].reset() is False:
+            QMessageBox.warning(self, '重置失败', '无法读取已保存的设置，请稍后重试。')
+            return
+        self._refresh_snapshot(name)
+        self._update_status()
+        self.show_saved('已重置')
 
     def show_saved(self, text: str = '已保存'):
         """底部闪一条提示，2 秒后自动消失。"""
@@ -2122,6 +2208,10 @@ class SettingsDialog(QDialog):
         """界面当前状态的指纹：文本、数值、勾选、下拉、表格内容。"""
         if widget is None:
             return ()
+        if widget is self.countdown_widget:
+            return widget.enabled_cb.isChecked(), tuple(self._view_cells(widget.table))
+        if widget is self.onduty_widget:
+            return (widget.jobs_enum_le.text(), widget.jobs_le.text())
         if widget is getattr(self, 'schedule_widget', None):
             # 作息页是动态重建的表格，通用控件快照不可用，见上面的说明
             return self._schedule_signature(widget)
@@ -2155,6 +2245,9 @@ class SettingsDialog(QDialog):
             if widget is None:
                 continue
             signal = getattr(widget, 'changed', None)   # 「消息」页没有这个信号
+            if widget is self.onduty_widget:
+                # 生成或编辑排班也会发 changed，只有保存配置才能清除职务修改。
+                signal = widget.config_saved
             if signal is not None:
                 signal.connect(partial(self._refresh_snapshot, name))
             # 「重置」会把界面拉回库里状态，不算未保存

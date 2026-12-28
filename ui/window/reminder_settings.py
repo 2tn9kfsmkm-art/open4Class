@@ -407,6 +407,8 @@ class ReminderSettingsWidget(SettingsWidgetBase):
         self.sound_cb = Switch('启用提示音')
         self.sound_cb.setToolTip('默认关闭；开启后到点会响一声')
         self.paused_cb = Switch('暂停全部提醒')
+        self.sound_cb.clicked.connect(self._autosave)
+        self.paused_cb.clicked.connect(self._autosave)
         self.paused_cb.setToolTip('考试、放假时用，暂停期间不弹卡片')
         top.addWidget(self.sound_cb)
         top.addWidget(self.paused_cb)
