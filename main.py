@@ -145,6 +145,8 @@ def main():
     for filename in ('Inter.ttf', 'SourceHanSansSC-VF.otf'):
         QFontDatabase.addApplicationFont(os.path.join(RESOURCE_DIR, 'fonts', filename))
     setQss(QSS_DIR + 'mainpage.qss', app)
+    from ui.component.message_boxes import MessageBoxStyle
+    app.installEventFilter(MessageBoxStyle(app))
 
     # 首次使用：先确认数据是否就绪，再创建主窗口。
     # 顺序很重要 —— 不能让向导卡在 Main.__init__ 里面（那样主窗口还没出来

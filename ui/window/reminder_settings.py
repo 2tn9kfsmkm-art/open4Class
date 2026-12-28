@@ -343,7 +343,7 @@ class ReminderEditor(QDialog):
                         ans = QMessageBox.question(
                             self, '这个时间已经过了',
                             f'{moment:%m月%d日 %H:%M} 已经过了，保存后今天不会响。\n\n'
-                            '选「是」回去改时间；选「否」仍然保存。',
+                            '要修改提醒时间吗？',
                             QMessageBox.StandardButton.Yes
                             | QMessageBox.StandardButton.No)
                         if ans == QMessageBox.StandardButton.Yes:

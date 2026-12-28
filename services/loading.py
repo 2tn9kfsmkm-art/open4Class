@@ -155,7 +155,7 @@ class classlist_chain(Chain):
             if need_ask:
                 if self.has_today_classlist():
                     answer = QMessageBox.question(
-                        self.widget, '提示', '已有临时课表，是否使用？',
+                        self.widget, '使用临时课表', '已有临时课表，是否使用？',
                         QMessageBox.Yes | QMessageBox.No)
                     ok = answer == QMessageBox.Yes
                     if not ok:

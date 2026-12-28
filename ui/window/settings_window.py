@@ -492,7 +492,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         has_existing = len(store.load_onduty()) > 0
         if not self.overwrite_cb.isChecked() and has_existing:
             ans = QMessageBox.question(
-                self, '提示', '已有值日表，是否覆盖？',
+                self, '覆盖值日表', '已有值日表，是否覆盖？',
                 QMessageBox.Yes | QMessageBox.No)
             if ans != QMessageBox.Yes:
                 return
@@ -647,7 +647,7 @@ class StudentListWidget(SettingsWidgetBase):
             QMessageBox.warning(self, '读取失败', f'{e!r}')
             return
         ans = QMessageBox.question(
-            self, '确认',
+            self, '覆盖名单',
             f'将覆盖当前 {self.listw.count()} 条记录，继续？',
             QMessageBox.Yes | QMessageBox.No)
         if ans != QMessageBox.Yes:
@@ -1001,7 +1001,7 @@ class CourseEditorWidget(SettingsWidgetBase):
 
         if store.has_classlist_override(today.date()) and wordday in df.columns:
             ans = QMessageBox.question(
-                self, '确认',
+                self, '覆盖临时课表',
                 f'今天（{str_date}）已有临时课表，是否按新模板覆盖？',
                 QMessageBox.Yes | QMessageBox.No)
             if ans == QMessageBox.Yes:

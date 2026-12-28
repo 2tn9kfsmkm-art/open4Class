@@ -199,7 +199,7 @@ class wn_Message(wn_Mes, QDialog):
     def closeEvent(self, e):
         if not self.is_saved:
             ans = QMessageBox.question(
-                self, '提示', '是否保存？',
+                self, '保存消息', '是否保存消息修改？',
                 QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel
             )
             if ans == QMessageBox.Yes:
