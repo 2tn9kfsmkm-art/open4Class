@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QHeaderView, QComboBox, QSizePolicy, QTextEdit,
     QInputDialog, QColorDialog,
 )
-from PySide6.QtCore import Qt, QDate, Signal, QTimer
-from PySide6.QtGui import QPixmap, QIcon, QColor, QPainter
+from PySide6.QtCore import Qt, QDate, Signal, QTimer, QSize
+from PySide6.QtGui import QPixmap, QColor
+from ui.component.settings_icons import navigation_icon
 from pandas import DataFrame, read_csv
 import pandas as pd
 
@@ -1952,6 +1953,11 @@ class SettingsDialog(QDialog):
         order = [self.tabs.count() - 1, *range(self.tabs.count() - 1)]
         self.navigation.addItems([self.tabs.tabText(i) for i in order])
         self.navigation.ensurePolished()
+        size = max(22, self.navigation.fontMetrics().height())
+        self.navigation.setIconSize(QSize(size, size))
+        for row in range(self.navigation.count()):
+            item = self.navigation.item(row)
+            item.setIcon(navigation_icon(item.text(), size))
         self.navigation.setFixedWidth(self.navigation.sizeHintForColumn(0) + 62)
 
         def sync_page(index):
@@ -2000,15 +2006,6 @@ class SettingsDialog(QDialog):
 
         self._nav_items = {self.tabs.tabText(i): self.navigation.item(row)
                            for row, i in enumerate(order)}
-        mark = QPixmap(16, 16)
-        mark.fill(Qt.transparent)
-        painter = QPainter(mark)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor('#D97706'))
-        painter.drawEllipse(2, 2, 12, 12)
-        painter.end()
-        self._pending_icon = QIcon(mark)
         self._current_name = ''
         self.tabs.currentChanged.connect(self._switch_footer)
         self.navigation.setCurrentRow(0)
@@ -2035,8 +2032,9 @@ class SettingsDialog(QDialog):
         page = self._tab_widgets()[name]
         pending = self._signature(page) != self._snapshots[name]
         item = self._nav_items[name]
-        if item.icon().isNull() == pending:
-            item.setIcon(self._pending_icon if pending else QIcon())
+        if bool(item.data(Qt.UserRole)) != pending:
+            item.setData(Qt.UserRole, pending)
+            item.setIcon(navigation_icon(name, self.navigation.iconSize().width(), pending))
         if pending:
             self._clear_saved_hint()
         status = '有未保存的修改' if pending else ''
