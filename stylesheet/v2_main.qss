@@ -1,5 +1,9 @@
 /* v2 主界面：四栏布局 */
 
+QWidget#v2Root, QWidget#v2Root *, QFrame#v2TopBar, QFrame#v2TopBar * {
+    font-family: "Inter", "Source Han Sans SC VF", sans-serif;
+}
+
 QWidget#v2Root {
     background: @v2-paper;
 }
@@ -52,7 +56,7 @@ QLabel#v2Class {
     background: transparent;
 }
 QLabel#v2ClockTime, QLabel#v2ClockSeconds {
-    font-family: "Segoe UI";
+    font-family: "Inter";
     font-weight: bold;
     color: @neutral-900;
     background: transparent;
