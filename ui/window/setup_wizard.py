@@ -7,6 +7,7 @@
     SetupWizard.run()       首次启动时调用，返回是否完成
 """
 
+from ui.component.number_input import NumberInput
 from ui.component.date_picker import DateButton
 from ui.component.switch import Switch
 from PySide6.QtCore import QTime
@@ -31,7 +32,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -552,16 +552,12 @@ class OndutyPage(_Page):
         self.start_de = DateButton(QDate.currentDate())
         form.addRow('起始日期：', self.start_de)
 
-        self.weeks_sb = QSpinBox()
-        self.weeks_sb.setRange(1, 100)
+        self.weeks_sb = NumberInput('生成周数', 1, 100, ' 周')
         self.weeks_sb.setValue(20)
-        self.weeks_sb.setSuffix(' 周')
         form.addRow('生成周数：', self.weeks_sb)
 
-        self.daily_sb = QSpinBox()
-        self.daily_sb.setRange(1, 20)
+        self.daily_sb = NumberInput('每天值日人数', 1, 20, ' 人/天')
         self.daily_sb.setValue(5)
-        self.daily_sb.setSuffix(' 人/天')
         form.addRow('每日人数：', self.daily_sb)
 
         cfg = load_user_settings()
@@ -581,10 +577,8 @@ class OndutyPage(_Page):
         group_form = QFormLayout(self.group_box)
         group_form.setLabelAlignment(Qt.AlignRight)
 
-        self.group_count_sb = QSpinBox()
-        self.group_count_sb.setRange(2, 12)
+        self.group_count_sb = NumberInput('分组数量', 2, 12, ' 组')
         self.group_count_sb.setValue(4)
-        self.group_count_sb.setSuffix(' 组')
         group_form.addRow('分成几组：', self.group_count_sb)
 
         self.group_src_l = QLabel('当前：按名单顺序平均分组')

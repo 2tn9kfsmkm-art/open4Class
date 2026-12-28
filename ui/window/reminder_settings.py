@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from ui.component.number_input import NumberInput
 from ui.component.date_picker import DateButton
 from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
 from PySide6.QtCore import QDate, QTime, Qt
@@ -9,7 +10,7 @@ from ui.component.time_picker import ScheduleTimeEdit, TimePicker
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget, QAbstractItemView, QHeaderView,
 )
 
@@ -85,9 +86,7 @@ class ReminderEditor(QDialog):
         self.mode_cb.currentIndexChanged.connect(self._on_mode_changed)
         form.addRow('消失方式：', self.mode_cb)
 
-        self.seconds_sb = QSpinBox()
-        self.seconds_sb.setRange(3, 120)
-        self.seconds_sb.setSuffix(' 秒')
+        self.seconds_sb = NumberInput('显示时长', 3, 120, ' 秒')
         form.addRow('显示时长：', self.seconds_sb)
 
         self.unconfirmed_cb = QComboBox()
@@ -95,9 +94,7 @@ class ReminderEditor(QDialog):
         self.unconfirmed_cb.currentIndexChanged.connect(self._on_unconfirmed_changed)
         form.addRow('没勾掉时：', self.unconfirmed_cb)
 
-        self.retry_sb = QSpinBox()
-        self.retry_sb.setRange(1, 60)
-        self.retry_sb.setSuffix(' 分钟后再提醒')
+        self.retry_sb = NumberInput('再次提醒', 1, 60, ' 分钟后再提醒')
         form.addRow('', self.retry_sb)
 
         self.sound_cb = QComboBox()
@@ -119,9 +116,7 @@ class ReminderEditor(QDialog):
         box.setContentsMargins(0, 0, 0, 0)
 
         row = QHBoxLayout()
-        self.offset_sb = QSpinBox()
-        self.offset_sb.setRange(0, MAX_OFFSET_MINUTES)
-        self.offset_sb.setSuffix(' 分钟')
+        self.offset_sb = NumberInput('提醒偏移', 0, MAX_OFFSET_MINUTES, ' 分钟')
         row.addWidget(QLabel('提前 / 延后：'))
         row.addWidget(self.offset_sb)
         row.addStretch(1)

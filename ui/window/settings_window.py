@@ -3,12 +3,13 @@ from datetime import datetime
 from collections import Counter
 from functools import partial
 
+from ui.component.number_input import NumberInput
 from ui.component.date_picker import DateButton
 from ui.component.switch import Switch, ChoiceBox, SwitchDelegate
 from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QDoubleSpinBox, QCheckBox,
+    QLabel, QLineEdit, QPushButton, QDoubleSpinBox, QCheckBox,
     QToolButton,
     QTextBrowser, QTabWidget, QMessageBox, QFileDialog, QApplication,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QFrame,
@@ -80,10 +81,8 @@ class OndutySpawnWidget(SettingsWidgetBase):
             '可以是周一到周五的任意一天；选到周末会自动从下个周一开始')
         self.layout_form.addRow('起始日期：', self.start_date_de)
 
-        self.weeks_sb = QSpinBox()
-        self.weeks_sb.setRange(1, 100)
+        self.weeks_sb = NumberInput('生成周数', 1, 100, ' 周')
         self.weeks_sb.setValue(22)
-        self.weeks_sb.setSuffix(' 周')
         self.layout_form.addRow('周数：', self.weeks_sb)
 
         self.mode_cb = QComboBox()
@@ -107,10 +106,8 @@ class OndutySpawnWidget(SettingsWidgetBase):
         name_row.addWidget(self.sample_btn)
         self.layout_form.addRow('名单文件：', self.name_row_widget)
 
-        self.daily_sb = QSpinBox()
-        self.daily_sb.setRange(1, 20)
+        self.daily_sb = NumberInput('每天值日人数', 1, 20, ' 人/天')
         self.daily_sb.setValue(5)
-        self.daily_sb.setSuffix(' 人/天')
         self.layout_form.addRow('每日人数：', self.daily_sb)
 
         # 分组模式
@@ -216,15 +213,13 @@ class OndutySpawnWidget(SettingsWidgetBase):
         adv = QFormLayout(self.adv_panel)
         adv.setContentsMargins(20, 4, 0, 4)
 
-        self.offset_sb = QSpinBox()
-        self.offset_sb.setRange(0, 9999)
+        self.offset_sb = NumberInput('起始偏移', 0, 9999)
         self.offset_sb.setValue(0)
         self.offset_sb.setToolTip(
             '名单模式：从第 N 位开始（0=首位）\n分组模式：从第 N 组开始')
         adv.addRow('起始偏移：', self.offset_sb)
 
-        self.stride_sb = QSpinBox()
-        self.stride_sb.setRange(1, 9999)
+        self.stride_sb = NumberInput('轮换步长', 1, 9999)
         self.stride_sb.setValue(1)
         self.stride_sb.setToolTip(
             '每次前进位数\n1=顺序；>1 可形成不同组合\n'
@@ -234,8 +229,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.shuffle_cb = Switch('生成前随机打乱（名单/组内顺序）')
         adv.addRow('', self.shuffle_cb)
 
-        self.seed_sb = QSpinBox()
-        self.seed_sb.setRange(0, 999999)
+        self.seed_sb = NumberInput('随机种子', 0, 999999)
         self.seed_sb.setValue(0)
         self.seed_sb.setToolTip('0 = 每次不同；填入固定值可复现结果')
         adv.addRow('随机种子：', self.seed_sb)
@@ -2134,7 +2128,7 @@ class SettingsDialog(QDialog):
         parts = []
         for child in widget.findChildren(QLineEdit):
             parts.append(('line', child.text()))
-        for cls in (QSpinBox, QDoubleSpinBox, DateButton):
+        for cls in (NumberInput, QDoubleSpinBox, DateButton):
             for child in widget.findChildren(cls):
                 parts.append((cls.__name__, child.text()))
         for child in widget.findChildren(QComboBox):

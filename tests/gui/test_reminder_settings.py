@@ -8,9 +8,10 @@
 import copy
 
 import pytest
+from ui.component.number_input import NumberInput
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QMessageBox, QSpinBox,
+    QCheckBox, QDialog, QMessageBox,
 )
 
 from core import reminder as R
@@ -89,7 +90,7 @@ class TestBeforeAfterEditing:
     @staticmethod
     def _period_controls(editor):
         page = editor.params.currentWidget()
-        spin = page.findChildren(QSpinBox)[0]
+        spin = page.findChildren(NumberInput)[0]
         boxes = {cb.text(): cb for cb in page.findChildren(QCheckBox)}
         return page, spin, boxes
 
