@@ -48,6 +48,31 @@ def test_replace_empty_schedule(dialog):
     assert 2 not in editor.collect()
 
 
+def test_empty_roster_navigation(dialog, monkeypatch):
+    from pandas import DataFrame
+    from ui.window import settings_window
+
+    names = []
+    store = settings_window.shared_store()
+    monkeypatch.setattr(store, 'load_names', lambda: DataFrame({'name': names}))
+    monkeypatch.setattr(settings_window, 'shared_store', lambda: store)
+    page = dialog.onduty_widget
+    dialog.navigation.setCurrentItem(dialog._nav_items['值日生生成'])
+    page.name_le.clear()
+    page.refresh_preview()
+    assert page.roster_btn.isVisible()
+    page.roster_btn.click()
+    assert dialog._current_name == '名单'
+    names.extend(list('甲乙丙丁戊己'))
+    dialog.stu_widget.changed.emit()
+    dialog.navigation.setCurrentItem(dialog._nav_items['值日生生成'])
+    assert page.preview_tb.isVisible()
+    assert '名单模式' in page.preview_tb.toPlainText()
+    page.name_le.setText('missing-roster-for-test.csv')
+    page.refresh_preview()
+    assert '找不到名单文件' in page.preview_tb.toPlainText()
+
+
 def seed_schedule(dlg):
     """给作息编辑器灌入五天完整数据，当作"已保存"的基线。
 

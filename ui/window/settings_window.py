@@ -65,9 +65,12 @@ _SCHEDULE_DEFAULT_SLOT = ('07:40', '08:20')
 class OndutySpawnWidget(SettingsWidgetBase):
     config_saved = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, open_roster=None):
         super().__init__(parent)
+        self._has_roster_page = open_roster is not None
         self._build_ui()
+        if open_roster is not None:
+            self.roster_btn.clicked.connect(open_roster)
         self.refresh_preview()
 
     # ---------- UI ----------
@@ -97,7 +100,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         name_row = QHBoxLayout(self.name_row_widget)
         name_row.setContentsMargins(0, 0, 0, 0)
         self.name_le = QLineEdit('')
-        self.name_le.setPlaceholderText('留空 = 使用「名单」Tab 里的名单')
+        self.name_le.setPlaceholderText('留空则使用「名单」页已保存的名单')
         self.name_btn = QPushButton('...')
         self.name_btn.setMinimumWidth(40)
         self.name_btn.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -160,6 +163,20 @@ class OndutySpawnWidget(SettingsWidgetBase):
         self.preview_tb.setMinimumHeight(160)
         layout.addWidget(self.preview_tb)
 
+        self.empty_preview = QFrame()
+        self.empty_preview.setObjectName('settingsSection')
+        self.empty_preview.setMinimumHeight(160)
+        empty = QVBoxLayout(self.empty_preview)
+        empty.addStretch()
+        hint = QLabel('还没有学生名单。添加或导入学生并保存后，返回这里查看预览。')
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignCenter)
+        empty.addWidget(hint)
+        self.roster_btn = QPushButton('前往名单')
+        empty.addWidget(self.roster_btn, 0, Qt.AlignHCenter)
+        empty.addStretch()
+        layout.addWidget(self.empty_preview)
+
         # 操作按钮
         btn_row = QHBoxLayout()
         self.refresh_btn = QPushButton('刷新预览')
@@ -200,6 +217,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
 
         self._update_start_hint()
         self._on_mode_changed()
+        self.mode_cb.currentIndexChanged.connect(self.refresh_preview)
 
     def _build_adv_panel(self, parent_layout):
         self.adv_btn = QToolButton()
@@ -333,7 +351,9 @@ class OndutySpawnWidget(SettingsWidgetBase):
          offset, stride, shuffle, seed, skip_names) = self._read_params()
 
         if mode == 0:
-            if name_path and os.path.exists(name_path):
+            if name_path:
+                if not os.path.isfile(name_path):
+                    raise FileNotFoundError(name_path)
                 names = read_names(name_path)
             else:
                 names = shared_store().load_names()['name'].tolist()
@@ -405,11 +425,35 @@ class OndutySpawnWidget(SettingsWidgetBase):
             f'{head}{body}，到 {last:%Y-%m-%d}（{weekday_label(last)}）')
 
     # ---------- 预览 / 生成 ----------
+    def _preview_error(self, error):
+        source = '分组' if self.mode_cb.currentIndex() else '名单'
+        if isinstance(error, FileNotFoundError):
+            return f'找不到{source}文件，请重新选择文件。'
+        if isinstance(error, PermissionError):
+            return f'无法读取{source}文件，请检查文件权限或关闭占用它的程序。'
+        if isinstance(error, ValueError):
+            return {
+                '名单为空': ('名单文件中没有学生，请检查文件内容。' if self.name_le.text().strip()
+                         else '还没有学生名单。请在「名单」页添加或导入学生，保存后返回这里查看预览。'),
+                '分组为空': '还没有可用的分组，请选择填写好的分组文件。',
+                '职务列表为空': '请在职务模板中填写至少一个职务。',
+                '跳过名单后无可安排人员': '所有人都被跳过了，请在高级选项中调整跳过名单。',
+            }.get(str(error), f'请检查{source}文件格式和排班参数。')
+        print(f'[settings] 值日排班失败: {error!r}')
+        return '无法生成值日安排，请检查数据后重试。'
+
     def refresh_preview(self):
+        self.empty_preview.hide()
+        self.preview_tb.show()
         try:
             df, summary = self._build_dataframe()
         except Exception as e:
-            self.preview_tb.setPlainText(f'预览失败：{e!r}')
+            self.preview_tb.setPlainText(self._preview_error(e))
+            if (isinstance(e, ValueError) and str(e) == '名单为空'
+                    and not self.name_le.text().strip() and self.mode_cb.currentIndex() == 0
+                    and self._has_roster_page):
+                self.preview_tb.hide()
+                self.empty_preview.show()
             return
 
         # 按自然周分组显示：周三开始时不会被看成「排错了」
@@ -488,7 +532,7 @@ class OndutySpawnWidget(SettingsWidgetBase):
         try:
             df, summary = self._build_dataframe()
         except Exception as e:
-            QMessageBox.warning(self, '生成失败', f'{e!r}')
+            QMessageBox.warning(self, '生成失败', self._preview_error(e))
             return
 
         store = shared_store()
@@ -1909,12 +1953,14 @@ class SettingsDialog(QDialog):
         pages.addWidget(self.tabs, 1)
         content.addLayout(pages, 1)
 
-        self.onduty_widget = OndutySpawnWidget(self)
+        self.onduty_widget = OndutySpawnWidget(
+            self, open_roster=self._open_roster_page)
         self.onduty_widget.changed.connect(lambda: self._dirty.add('onduty'))
         self.tabs.addTab(self._wrap_scroll(self.onduty_widget), '值日生生成')
 
         self.stu_widget = StudentListWidget(self)
         self.stu_widget.changed.connect(lambda: self._dirty.add('stu'))
+        self.stu_widget.changed.connect(self.onduty_widget.refresh_preview)
         self.tabs.addTab(self._wrap_scroll(self.stu_widget), '名单')
 
         self.course_widget = CourseEditorWidget(self)
@@ -2013,6 +2059,9 @@ class SettingsDialog(QDialog):
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._update_status)
         self._status_timer.start(400)
+
+    def _open_roster_page(self):
+        self.navigation.setCurrentItem(self._nav_items['名单'])
 
     def _switch_footer(self, index):
         if self._current_name:
