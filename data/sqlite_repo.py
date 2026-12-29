@@ -167,6 +167,17 @@ class SqliteRepository(Repository):
             (_to_db(d),)).fetchone()
         return row is not None
 
+    def list_all_classlist_overrides(self) -> list[dict]:
+        """列出所有日期的临时课表（供本地数据上云模块导出；按日期、节次排序）。"""
+        rows = self._execute(
+            'SELECT date, lesson_index, course_name FROM classlist_override'
+            ' ORDER BY date, lesson_index').fetchall()
+        return [
+            {'date': str(r['date']), 'lesson_index': int(r['lesson_index']),
+             'course_name': str(r['course_name'] or '')}
+            for r in rows
+        ]
+
     # ---------------- 作息 ----------------
     def list_lesson_times(self):
         rows = self._execute(
@@ -222,6 +233,17 @@ class SqliteRepository(Repository):
             'SELECT 1 FROM lesson_time_overrides WHERE date = ? LIMIT 1',
             (_to_db(d),)).fetchone()
         return row is not None
+
+    def list_all_lesson_time_overrides(self) -> list[dict]:
+        """列出所有日期的临时作息（供本地数据上云模块导出；按日期、节次排序）。"""
+        rows = self._execute(
+            'SELECT date, period_index, start_time, end_time FROM lesson_time_overrides'
+            ' ORDER BY date, period_index').fetchall()
+        return [
+            {'date': str(r['date']), 'period_index': int(r['period_index']),
+             'start_time': str(r['start_time']), 'end_time': str(r['end_time'])}
+            for r in rows
+        ]
 
     # ---------------- 值日 ----------------
     def list_onduty(self) -> list[OndutyEntry]:
@@ -317,6 +339,80 @@ class SqliteRepository(Repository):
     def delete_message(self, message_id: int) -> None:
         self._write(lambda conn: conn.execute(
             'DELETE FROM messages WHERE id = ?', (int(message_id),)))
+
+    # ---------------- 教室端同步快照（独立模块用，尚未接入主流程） ----------------
+    def apply_display_snapshot(
+        self,
+        day: date,
+        weekday: int,
+        classlist: list[tuple[int, str]],
+        lesson_times: list[tuple[str, str]],
+        onduty: list[OndutyEntry],
+        messages: list[MessageEntry],
+    ) -> None:
+        """把服务器「当天最小展示快照」原子写入本地缓存。
+
+        只覆盖当天相关数据：今日课表（作为 override）、该星期的作息表、
+        全部值日（只保留快照当天）、全部消息。名单/课程/应用等本地数据不动；
+        切换到同步模式时的旧名单清理由上层流程决定（见 sync_apply）。
+
+        Args:
+            day: 快照日期。
+            weekday: 1=周一 … 7=周日（服务器按展示端本地补课日可能不同）。
+            classlist: ``[(lesson_index, course_name), ...]``，来自服务端当天生效课表。
+            lesson_times: ``[(start_time, end_time), ...]``，来自服务端生效作息。
+            onduty: 已把服务端 1 基 slot_index 转为本地 0 基的条目。
+            messages: 服务端纯文本消息（按时间倒序）。
+        """
+        day_text = _to_db(day)
+
+        def _do(conn):
+            # 1) 今日课表：用 override 表示，保留服务端返回的节次位置。
+            conn.execute('DELETE FROM classlist_override WHERE date = ?', (day_text,))
+            rows = list(classlist) or [(1, '')]
+            conn.executemany(
+                'INSERT INTO classlist_override (date, lesson_index, course_name)'
+                ' VALUES (?, ?, ?)',
+                [(day_text, int(idx), str(name or '')) for idx, name in rows],
+            )
+
+            # 2) 作息：用快照的生效作息覆盖该星期的周作息，并清掉当日临时作息，
+            #    这样 core.schedule 的“先 override 再 weekly”都会得到服务器结果。
+            conn.execute('DELETE FROM lesson_time_overrides WHERE date = ?', (day_text,))
+            conn.execute('DELETE FROM lesson_times WHERE weekday = ?', (int(weekday),))
+            if lesson_times:
+                conn.executemany(
+                    'INSERT INTO lesson_times (weekday, period_index, start_time, end_time)'
+                    ' VALUES (?, ?, ?, ?)',
+                    [
+                        (int(weekday), idx + 1, str(start), str(end))
+                        for idx, (start, end) in enumerate(lesson_times)
+                    ],
+                )
+
+            # 3) 值日：本地只保留“今天”的快照，不保留历史完整值日。
+            conn.execute('DELETE FROM onduty')
+            conn.executemany(
+                'INSERT INTO onduty (date, slot_index, student_name, job)'
+                ' VALUES (?, ?, ?, ?)',
+                [(day_text, int(e.slot), e.student or '', e.job or '') for e in onduty],
+            )
+
+            # 4) 消息：服务端为准，整体替换本地纯文本消息。
+            conn.execute('DELETE FROM messages')
+            conn.executemany(
+                'INSERT INTO messages (title, body, author, created_at, updated_at)'
+                ' VALUES (?, ?, ?, ?, ?)',
+                [
+                    (
+                        m.title or '', m.body or '', m.author or '',
+                        _to_dt(m.created_at), _to_dt(m.created_at),
+                    )
+                    for m in messages
+                ],
+            )
+
+        self._write(_do)
 
     # ---------------- 键值 ----------------
     def get_kv(self, key: str, default=None):
