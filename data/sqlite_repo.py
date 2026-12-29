@@ -305,6 +305,17 @@ class SqliteRepository(Repository):
             return int(cur.lastrowid)
         return self._write(_do)
 
+    def receive_notice(self, uid, title, body, author, created_at):
+        # 消息与去重记录同事务提交，回执丢失后再次收取不会重复插入。
+        def insert(conn):
+            conn.execute('CREATE TABLE IF NOT EXISTS received_notices (uid TEXT PRIMARY KEY)')
+            marker = conn.execute('INSERT OR IGNORE INTO received_notices VALUES (?)', (uid,))
+            if marker.rowcount:
+                stamp = _to_dt(created_at)
+                conn.execute('INSERT INTO messages (title, body, author, created_at, updated_at)'
+                             ' VALUES (?, ?, ?, ?, ?)', (title, body, author, stamp, stamp))
+        self._write(insert)
+
     def update_message(self, message_id: int, title: str, body: str,
                        author: str, created_at) -> None:
         stamp = _to_dt(created_at)

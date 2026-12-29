@@ -190,6 +190,9 @@ def main():
         pass
 
     mainwindow = Main()
+    if os.getenv('OPEN4CLASS_DEVICE_KEY'):
+        from services.class_inbox import start_inbox
+        start_inbox(mainwindow)
     holder['win'] = mainwindow
     mainwindow.show_startup_mode()
     app.aboutToQuit.connect(mainwindow.remember_display_mode)

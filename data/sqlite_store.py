@@ -235,6 +235,9 @@ class SqliteStore(Store):
         self._repo.update_message(int(message_id), title, body, author, stamp)
         return int(message_id)
 
+    def receive_notice(self, uid, title, body, author, created_at):
+        self._repo.receive_notice(uid, title, body, author, created_at)
+
     def delete_message(self, message_id: int) -> None:
         self._repo.delete_message(message_id)
 
