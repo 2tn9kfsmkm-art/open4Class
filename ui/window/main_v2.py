@@ -569,7 +569,7 @@ class TopStripMixin:
         self.clock_week.setText(f'星期{week}')
 
     def _refresh_sidebar_text(self):
-        cfg = load_user_settings()
+        cfg = getattr(self.main, 'display_settings', None) or load_user_settings()
         school = cfg.get('school_name', '')
         klass = cfg.get('class_full_name', '')
         # 顶部通栏空间足够，直接显示完整学校/班级名
@@ -578,7 +578,7 @@ class TopStripMixin:
 
     # ---- 倒计时
     def _refresh_countdowns(self):
-        cfg = load_user_settings()
+        cfg = getattr(self.main, 'display_settings', None) or load_user_settings()
         items = visible_countdowns(cfg)[:MAX_COUNTDOWNS_SHOWN]
         now = datetime.now()
         sig = (now.date(), tuple((c.get('label', ''), c.get('date', '')) for c in items))
@@ -774,6 +774,16 @@ class MainV2(TopStripMixin, QWidget):
         lb.addWidget(self.logo_lbl)
         lb.addStretch(1)
         box.addWidget(self._logo_box, 0)
+        if hasattr(self.main, 'school_logo'):
+            self.campus_name = QLabel()
+            self.campus_name.hide()
+            self.campus_name.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.campus_name.mousePressEvent = self._on_logo_clicked
+            self.campus_name.setTextFormat(Qt.TextFormat.PlainText)
+            self.campus_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.campus_name.setStyleSheet('color:white; background:transparent; padding-bottom:8px')
+            self.campus_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            box.addWidget(self.campus_name, 0)
 
         grid.addWidget(wrap, 1, 0, 1, 1)
 
@@ -830,6 +840,9 @@ class MainV2(TopStripMixin, QWidget):
         head = QHBoxLayout()
         title = QLabel('消息')
         title.setObjectName('v2PanelTitle')
+        self.sync_status = QLabel()
+        self.sync_status.setObjectName('v2PanelSub')
+        self.sync_status.hide()
         self.msg_sub = QLabel('')
         self.msg_sub.setObjectName('v2PanelSub')
         self.msg_add_btn = QPushButton('＋ 新建')
@@ -838,6 +851,7 @@ class MainV2(TopStripMixin, QWidget):
         self.msg_add_btn.clicked.connect(lambda: self.main.openWn_Message())
         head.addWidget(title)
         head.addStretch(1)
+        head.addWidget(self.sync_status)
         head.addWidget(self.msg_sub)
         size = load_user_settings().get('message_font_pt', 17)
         self._message_pt = size if size in MESSAGE_SIZES else 17
@@ -953,10 +967,14 @@ class MainV2(TopStripMixin, QWidget):
             return None
 
     # ---- 课表
+    def _class_data(self):
+        cloud = getattr(self.main, 'cloud', None)
+        return cloud.data if cloud and cloud.active else self.main.data
+
     def _refresh_schedule(self):
         main = self.main
         try:
-            df = main.data['model_classlist_today']._df
+            df = self._class_data()['model_classlist_today']._df
             courses = [str(v).strip() for v in df.iloc[:, 0].tolist()]
         except Exception:                        # noqa: BLE001
             return
@@ -1094,7 +1112,7 @@ class MainV2(TopStripMixin, QWidget):
     def _refresh_duty(self):
         main = self.main
         try:
-            df = main.data['model_onduty_today']._df
+            df = self._class_data()['model_onduty_today']._df
             rows = [str(v).strip() for v in df.iloc[:, 0].tolist()]
         except Exception:                        # noqa: BLE001
             return
@@ -1287,7 +1305,7 @@ class MainV2(TopStripMixin, QWidget):
         main = self.main
         messages = []
         try:
-            messages = list(main.data['messages'] or [])
+            messages = list(self._class_data()['messages'] or [])
         except Exception:                        # noqa: BLE001
             messages = []
 
@@ -1300,7 +1318,7 @@ class MainV2(TopStripMixin, QWidget):
             # 兼容旧数据/测试：只有 message_html 时按段落拆
             html = ''
             try:
-                html = main.data['message_html'] or ''
+                html = self._class_data()['message_html'] or ''
             except Exception:                    # noqa: BLE001
                 pass
             text = _strip_html(html)
@@ -1359,7 +1377,8 @@ class MainV2(TopStripMixin, QWidget):
             self._msg_box.insertWidget(self._msg_box.count() - 1, card)
 
         if not items:
-            empty = QLabel('暂无消息，点右上角「＋ 新建」添加')
+            empty = QLabel('暂无班级通知' if getattr(main, 'display_settings', None)
+                           else '暂无消息，点右上角「＋ 新建」添加')
             empty.setObjectName('v2MsgEmpty')
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setWordWrap(True)
@@ -1370,14 +1389,25 @@ class MainV2(TopStripMixin, QWidget):
 
     # ---- 校徽
     def _refresh_logo(self, force: bool = False):
-        path = school_logo_path()
+        remote = getattr(self.main, 'school_logo', None)
+        path = school_logo_path() if remote is None else remote.cacheKey()
         # 校徽放在左侧红栏底部，宽度跟随导航栏，高度受窗口高度限制
         width = max(96, self.sidebar.width() - 32)
         max_h = max(40, int(self.height() * .06))
         key = (path, width, max_h)
         if not force and key == self._logo_key:
             return
-        pix = QPixmap(path)
+        pix = QPixmap(path) if remote is None else remote
+        if remote is None and hasattr(self, 'campus_name'):
+            self.campus_name.hide()
+            self._logo_box.show()
+        if remote is not None:
+            self.campus_name.setText('班级菜单')
+            self.campus_name.setVisible(pix.isNull())
+            self._logo_box.setVisible(not pix.isNull())
+            if pix.isNull():
+                self.logo_lbl.clear()
+                self._logo_key = key
         if pix.isNull():
             return
         scaled = pix.scaled(width, max_h,

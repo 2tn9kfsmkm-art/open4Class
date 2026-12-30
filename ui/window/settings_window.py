@@ -1122,6 +1122,7 @@ class GeneralWidget(SettingsWidgetBase):
             return form
 
         layout = section('班级信息')
+        self.identity_section = layout.parentWidget()
         self.short_le = QLineEdit()
         self.full_le = QLineEdit()
         self.school_le = QLineEdit()
@@ -1991,12 +1992,19 @@ class SettingsDialog(QDialog):
         self.message_tab.clicked.connect(self._open_message)
         self.tabs.addTab(self._wrap_scroll(self.message_tab), '消息')
 
+        self.cloud = getattr(parent, 'cloud', None)
+        if self.cloud is not None:
+            from ui.window.cloud_settings import CloudPage
+            self.cloud_page = CloudPage(self.cloud, self)
+            self.tabs.addTab(self._wrap_scroll(self.cloud_page), '班级同步')
         self.general_widget = GeneralWidget(self)
         self.general_widget.changed.connect(lambda: self._dirty.add('general'))
         self.tabs.addTab(self._wrap_scroll(self.general_widget), '通用')
 
         # 保留原页面编号，外部跳转和未保存检查仍使用 tabs。
         order = [self.tabs.count() - 1, *range(self.tabs.count() - 1)]
+        if self.cloud is not None:
+            order.insert(1, order.pop())
         self.navigation.addItems([self.tabs.tabText(i) for i in order])
         self.navigation.ensurePolished()
         size = max(22, self.navigation.fontMetrics().height())
@@ -2052,6 +2060,9 @@ class SettingsDialog(QDialog):
 
         self._nav_items = {self.tabs.tabText(i): self.navigation.item(row)
                            for row, i in enumerate(order)}
+        if self.cloud is not None:
+            self.cloud.changed.connect(self._sync_mode)
+            self._sync_mode()
         self._current_name = ''
         self.tabs.currentChanged.connect(self._switch_footer)
         self.navigation.setCurrentRow(0)
@@ -2060,6 +2071,13 @@ class SettingsDialog(QDialog):
         self._status_timer.timeout.connect(self._update_status)
         self._status_timer.start(400)
 
+    def _sync_mode(self):
+        active = self.cloud.active
+        for name in ('名单', '课程', '作息', '值日生生成', '倒计时', '消息'):
+            self._nav_items[name].setHidden(active)
+        self.general_widget.identity_section.setVisible(not active)
+        self.general_widget.wipe_btn.setEnabled(not active)
+
     def _open_roster_page(self):
         self.navigation.setCurrentItem(self._nav_items['名单'])
 
@@ -2067,7 +2085,7 @@ class SettingsDialog(QDialog):
         if self._current_name:
             self._update_status()
         self._current_name = self.tabs.tabText(index)
-        manual = self._current_name not in ('提醒', '消息')
+        manual = self._current_name not in ('提醒', '消息', '班级同步')
         self.save_btn.setVisible(manual)
         self.reset_btn.setVisible(manual)
         self.save_btn.setText('保存配置' if self._current_name == '值日生生成' else '保存')
@@ -2078,6 +2096,9 @@ class SettingsDialog(QDialog):
         if not self.isVisible():
             return
         name = self._current_name
+        if name == '班级同步':
+            self.status_l.clear()
+            return
         page = self._tab_widgets()[name]
         pending = self._signature(page) != self._snapshots[name]
         item = self._nav_items[name]

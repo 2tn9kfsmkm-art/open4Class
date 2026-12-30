@@ -134,6 +134,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         ensure_data_json()
+        from services.class_cloud import Cloud
+        self.cloud = Cloud(self)
+        self.display_settings = self.cloud.settings
+        self.school_logo = self.cloud.logo if self.cloud.active else None
 
         centralWidget = QWidget()
         self.setCentralWidget(centralWidget)
@@ -231,7 +235,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         # 三层窗口：主窗口 --最小化--> 悬浮窗 --20 秒--> 右下角小方块
         self.mini = MiniController(
             courses_provider=self._today_courses,
-            countdowns_provider=lambda: visible_countdowns(load_user_settings()),
+            countdowns_provider=lambda: visible_countdowns(self.display_settings or load_user_settings()),
             lesson_times_provider=self._today_lesson_times,
             on_back=self._restore_from_mini,
         )
@@ -244,13 +248,46 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             save_settings=save_user_settings,
             parent=self)
         self.reminder_engine.due.connect(self._on_reminders_due)
+        self.cloud.changed.connect(self._apply_cloud)
+        self.cloud.status_changed.connect(self._cloud_status)
+        if self.cloud.active:
+            self._apply_cloud()
         self.reminder_engine.start()
 
         # 启动后静默查一次更新（每天最多一次；失败不打扰）
         self._update_checker = None
         QTimer.singleShot(5000, self._start_auto_update_check)
 
-    # ---------- 自动更新 ----------
+    # ---------- 班级同步 ----------
+    def _apply_cloud(self):
+        cloud = self.cloud
+        self.display_settings = cloud.settings
+        self.school_logo = cloud.logo if cloud.active else None
+        self.reminder_engine.set_schedule_store(cloud if cloud.active else None)
+        color = (cloud.settings or load_user_settings()).get('theme_color', '#9B0D14')
+        if color != getattr(self, '_applied_cloud_color', None):
+            self._applied_cloud_color = color
+            self.apply_theme()
+            if self.mini.desktop:
+                self.mini.desktop.apply_theme()
+        self._reload_general()
+        if getattr(self, '_v2', None):
+            self._v2.refresh_logo()
+            self._v2._msg_sig = None
+            self._v2.refresh()
+        self._cloud_status()
+
+    def _cloud_status(self):
+        view = getattr(self, '_v2', None)
+        if not view:
+            return
+        cloud = self.cloud
+        view.msg_add_btn.setVisible(not cloud.active or cloud.can('edit_messages'))
+        view.random_btn.setEnabled(not cloud.active or cloud.online)
+        view.random_btn.setToolTip('云端点名需要连接服务器' if cloud.active and not cloud.online else '')
+        view.sync_status.setText(cloud.status)
+        view.sync_status.setVisible(cloud.active and not cloud.online)
+
     def _start_auto_update_check(self):
         """开机自动检查更新：打包版每天最多一次、失败静默。
 
@@ -417,9 +454,13 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     # ---------- 悬浮窗数据 ----------
     def _today_lesson_times(self):
         """优先用数据库里的作息（当天临时作息 > 按星期），再退回 settings。"""
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            return self.cloud.times
         return lesson_times_for_today()
 
     def _today_courses(self) -> list:
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            return self.cloud.courses
         try:
             df = self.data['model_classlist_today']._df
             return [str(v) for v in df.iloc[:, 0].tolist()]
@@ -870,7 +911,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             log('reminder', f'重新定位卡片失败: {e!r}')
 
     def _reload_general(self):
-        cfg = load_user_settings()
+        cfg = dict(load_user_settings())
+        if getattr(self, 'display_settings', None):
+            cfg.update(self.display_settings)
+            cfg['class_short_name'] = cfg['class_full_name']
         self.setWindowTitle(f'{cfg["class_short_name"]}  班级管理系统')
         self.title_l.setText(f'{cfg["school_name"]} {cfg["class_full_name"]}')
 
@@ -890,6 +934,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
 
     def openWn_random(self):
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            from ui.window.cloud_settings import open_cloud_action
+            return open_cloud_action(self, 'random')
         # 非模态下连点会开出多个「随机点人」窗口。
         # 但再点一次的本意是「再抽一个人」，所以复用已有窗口并重新抽，
         # 而不是简单地把旧窗口抬到前面（那样点了没反应，像卡住）。
@@ -902,6 +949,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         dlg.raise_()
 
     def openWn_classlist(self, lesson: QModelIndex|None = None):
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            from ui.window.cloud_settings import open_cloud_action
+            return open_cloud_action(self, 'classlist')
         # 同一个编辑窗口同时只能存在一个：两个编辑器共用一个 model，
         # 后关的那个会把先改的内容覆盖掉
         if self.reuse_dialog('wn_classlist'):
@@ -981,6 +1031,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
                 log('reminder', f'课表/临时作息保存后重载失败: {e!r}')
 
     def openWn_Onduty(self, stu: QModelIndex|None = None):
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            from ui.window.cloud_settings import open_cloud_action
+            return open_cloud_action(self, 'onduty')
         """双击主页值日表 → 调整今日值日。
 
         只打开"当天"这一列，保存时也只替换当天记录。未来值日的整表
@@ -1021,7 +1074,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def apply_theme(self):
         """主题色改变后重新渲染样式（全局 QSS + 各控件的局部 QSS）。"""
         from ui.tokens import set_primary
-        cfg = load_user_settings()
+        cfg = getattr(self, 'display_settings', None) or load_user_settings()
         set_primary(cfg.get('theme_color', '#9B0D14'))
 
         setQss(QSS_DIR + 'mainpage.qss', QApplication.instance())
@@ -1081,6 +1134,9 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
             print(f'[apps] 刷新失败: {e!r}')
 
     def openWn_Message(self, message_id=None):
+        if getattr(self, 'cloud', None) and self.cloud.active:
+            from ui.window.cloud_settings import open_cloud_action
+            return open_cloud_action(self, 'messages', message_id)
         if getattr(self, '_v2', None) is not None:
             from ui.window.message_manager import MessageManager
             dlg = MessageManager(self, message_id)

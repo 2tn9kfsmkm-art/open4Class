@@ -7,6 +7,7 @@ from PySide6.QtSvg import QSvgRenderer
 from ui.tokens import accent_text
 
 _PATHS = {
+    '班级同步': 'M6 18a4 4 0 0 1 0-8 6 6 0 0 1 12-1 4.5 4.5 0 0 1 0 9M12 10v11m-4-7 4-4 4 4',
     '通用': 'M3 6h4m5 0h9M3 18h9m5 0h4M7 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M12 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0',
     '值日生生成': 'M8 5H5v16h14V5h-3M8 3h8v4H8zM8 14l3 3 5-6',
     '名单': 'M5 8a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0M2 20v-1q0-5 6.5-5t6.5 5v1M16 5a3 3 0 0 1 0 6m2 4q4 1 4 5',

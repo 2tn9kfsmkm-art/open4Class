@@ -119,11 +119,16 @@ class _Page(QWidget):
 # ============================================================
 class WelcomePage(_Page):
     title = '欢迎使用班级管理系统'
-    subtitle = '这个向导会用 5 步帮你把班级的基础数据准备好，之后就可以直接使用了。'
+    subtitle = '选择使用方式。已有班级可直接绑定，选择本地模式可独立使用。'
 
     def _build(self):
+        if not self.wizard._prefill:
+            self.cloud_mode = QPushButton('云端模式  ·  输入教室配对码')
+            self.cloud_mode.setMinimumHeight(48)
+            self.cloud_mode.clicked.connect(self._bind)
+            self.body.addWidget(self.cloud_mode)
         tip = QLabel(
-            '接下来会依次设置：\n\n'
+            '本地模式  ·  点击「下一步」依次设置：\n\n'
             '    1. 班级信息（学校、班级名称）\n'
             '    2. 学生名单（粘贴或导入 CSV / Excel）\n'
             '    3. 课程表（导入表格或手动填写）\n'
@@ -147,6 +152,18 @@ class WelcomePage(_Page):
             'border: 1px solid #F0C0C0; border-radius: 6px; padding: 10px;')
         self.body.addWidget(warn)
         self.body.addStretch(1)
+
+    def _bind(self):
+        from ui.window.cloud_settings import PairDialog
+        from services.class_cloud import Cloud
+        cloud = Cloud(self.wizard)
+        dialog = PairDialog(cloud, self.wizard)
+        if dialog.exec() == QDialog.Accepted:
+            cloud.timer.stop()
+            cloud.clock.stop()
+            cloud.cancel()
+            self.wizard.accept()
+        cloud.deleteLater()
 
     def _build_cloud_card(self) -> QFrame:
         card = QFrame()

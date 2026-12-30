@@ -151,7 +151,8 @@ def main():
     # 首次使用：先确认数据是否就绪，再创建主窗口。
     # 顺序很重要 —— 不能让向导卡在 Main.__init__ 里面（那样主窗口还没出来
     # 就先弹窗，用户会以为程序挂了）。
-    if not bootstrap.is_initialized():
+    from services.class_cloud import cloud_enabled
+    if not bootstrap.is_initialized() and not cloud_enabled():
         if bootstrap.infer_legacy_state():
             # 老用户：已有名单和真实课表，静默补标记，不打扰
             bootstrap.mark_initialized(note='老用户推断')
@@ -190,7 +191,7 @@ def main():
         pass
 
     mainwindow = Main()
-    if os.getenv('OPEN4CLASS_DEVICE_KEY'):
+    if os.getenv('OPEN4CLASS_DEVICE_KEY') and not mainwindow.cloud.active:
         from services.class_inbox import start_inbox
         start_inbox(mainwindow)
     holder['win'] = mainwindow
