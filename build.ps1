@@ -1,13 +1,13 @@
 ﻿# Build ClassManager with Nuitka (standalone).
-# Usage:  .\build.ps1            -> default version 2.0.0-dev.2
-#         .\build.ps1 2.0.0-dev.2 -> explicit version
+# Usage:  .\build.ps1            -> default version 2.0.0bata.1
+#         .\build.ps1 2.0.0bata.1 -> explicit version
 
-param([string]$Version = "2.0.0-dev.2", [string]$Compiler = "auto")
+param([string]$Version = "2.0.0bata.1", [string]$Compiler = "auto")
 
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
-if (-not $Version) { $Version = "2.0.0-dev.2" }
+if (-not $Version) { $Version = "2.0.0bata.1" }
 Write-Host "[build] version: $Version"
 
 # Windows 版本资源只认数字：1.0.0-beta.1 -> 1.0.0.0
