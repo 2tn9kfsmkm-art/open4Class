@@ -21,6 +21,35 @@ class ClassInbox(QObject):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.poll)
         self.timer.start(0)
+        if os.getenv('OPEN4CLASS_SYNC_TODAY') == '1':
+            self.last_today = None
+            self.uploading = False
+            self.today_timer = QTimer(self)
+            self.today_timer.timeout.connect(self.sync_today)
+            self.today_timer.start(5000)
+            QTimer.singleShot(0, self, self.sync_today)
+
+    def sync_today(self):
+        if self.uploading:
+            return
+        try:
+            def column(key):
+                return [str(v).strip() for v in self.window.data[key]._df.iloc[:, 0]]
+
+            times = self.window._today_lesson_times() or []
+            lessons = []
+            for i, name in enumerate(column('model_classlist_today')):
+                if name:
+                    hours = '–'.join(times[i]) if i < len(times) else ''
+                    lessons.append(dict(period=i + 1, name=name, hours=hours))
+            duty = [r for r in column('model_onduty_today') if r and r != '暂无值日信息']
+            payload = dict(day=datetime.now().date().isoformat(), lessons=lessons, duty=duty)
+            if payload != self.last_today:
+                self.uploading = True
+                self.request('today', payload)
+        except Exception:
+            self.uploading = False
+            logging.exception('今日安排同步失败')
 
     def poll(self):
         self.request('pending')
@@ -36,10 +65,18 @@ class ClassInbox(QObject):
         else:
             req.setRawHeader(b'Content-Type', b'application/json')
             reply = self.network.post(req, json.dumps(ids).encode())
-        reply.finished.connect(lambda: self.finish(reply, route))
+        reply.finished.connect(lambda: self.finish(reply, route, ids))
 
-    def finish(self, reply, route):
+    def finish(self, reply, route, payload=None):
         reply.deleteLater()
+        if route == 'today':
+            self.uploading = False
+            if reply.error() == QNetworkReply.NoError and reply.attribute(
+                    QNetworkRequest.HttpStatusCodeAttribute) == 200:
+                self.last_today = payload
+            else:
+                logging.warning('今日安排上传失败 %s', reply.errorString())
+            return
         self.timer.start(5000)
         if (reply.error() != QNetworkReply.NoError or
                 reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) != 200):

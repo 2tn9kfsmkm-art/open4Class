@@ -108,6 +108,10 @@ class ReminderEngine(QObject):
         }})
 
     # ---------- 候选点 ----------
+    def set_schedule_store(self, store):
+        self._store = store
+        self.reload()
+
     def _store_obj(self):
         if self._store is not None:
             return self._store

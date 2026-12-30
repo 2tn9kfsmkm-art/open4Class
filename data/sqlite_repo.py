@@ -168,6 +168,14 @@ class SqliteRepository(Repository):
         return row is not None
 
     # ---------------- 作息 ----------------
+    def list_classlist_overrides(self):
+        return [dict(r) for r in self._execute(
+            'SELECT date, lesson_index, course_name FROM classlist_override ORDER BY date, lesson_index')]
+
+    def list_time_overrides(self):
+        return [dict(r) for r in self._execute(
+            'SELECT date, period_index, start_time, end_time FROM lesson_time_overrides ORDER BY date, period_index')]
+
     def list_lesson_times(self):
         rows = self._execute(
             'SELECT weekday, period_index, start_time, end_time'
