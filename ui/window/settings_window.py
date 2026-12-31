@@ -666,7 +666,8 @@ class StudentListWidget(SettingsWidgetBase):
 
     def _load(self):
         try:
-            names = shared_store().load_names()['name'].tolist()
+            source = getattr(self, 'cloud_store', None)
+            names = source.names('students') if source else shared_store().load_names()['name'].tolist()
         except Exception as e:
             QMessageBox.warning(self, '读取失败', f'{e!r}')
             names = []
@@ -724,6 +725,11 @@ class StudentListWidget(SettingsWidgetBase):
             QMessageBox.warning(self, '保存失败', f'存在重名：{dups}')
             return
 
+        if getattr(self, 'cloud_store', None):
+            self.cloud_store.save_students(names)
+            self.changed.emit()
+            notify_saved(self)
+            return
         store = shared_store()
         store.save_names(DataFrame({'name': names}))
 
@@ -974,7 +980,7 @@ class CourseEditorWidget(SettingsWidgetBase):
                 tv.resizeColumnsToContents()
                 tv.resizeRowsToContents()
                 tv.viewport().update()
-        QTimer.singleShot(0, _do)
+        QTimer.singleShot(0, self, _do)
 
     def _refresh_buttons(self):
         n = self.model.rowCount() if self.model else 0
@@ -983,7 +989,7 @@ class CourseEditorWidget(SettingsWidgetBase):
     # ---------- 加载 / 保存 ----------
     def _load(self):
         self.course_list.clear()
-        store = shared_store()
+        store = getattr(self, 'cloud_store', None) or shared_store()
         try:
             cdf = store.load_courses()
             if len(cdf.columns):
@@ -1039,6 +1045,11 @@ class CourseEditorWidget(SettingsWidgetBase):
 
     def save(self):
         courses = self._get_courses()
+        if getattr(self, 'cloud_store', None):
+            self.cloud_store.save_courses(courses, self.model._df.reindex(columns=self.WEEKDAYS))
+            self.changed.emit()
+            notify_saved(self)
+            return
         store = shared_store()
         store.save_courses(DataFrame({'课程': courses}))
 
@@ -1494,21 +1505,26 @@ class GeneralWidget(SettingsWidgetBase):
 
     def _load(self):
         cfg = load_user_settings()
-        self.short_le.setText(cfg['class_short_name'])
-        self.full_le.setText(cfg['class_full_name'])
-        self.school_le.setText(cfg['school_name'])
         self.auto_update_cb.setChecked(bool(cfg.get('auto_check_update', True)))
         mode = self.startup_display.findData(cfg.get('startup_display', 'fullscreen'))
         self.startup_display.setCurrentIndex(max(0, mode))
         self.desktop_bar_cb.setChecked(bool(cfg.get('desktop_bar', True)))
 
+        self.load_identity(getattr(self, 'identity_cloud', None))
+
+    def load_identity(self, cloud):
+        self.identity_cloud = cloud
+        cfg = cloud.settings if cloud else load_user_settings()
+        self.short_le.setText(cfg.get('class_short_name', cfg['class_full_name']))
+        self.full_le.setText(cfg['class_full_name'])
+        self.school_le.setText(cfg['school_name'])
         self._theme_pending = None
         self._paint_theme_btn(cfg.get('theme_color', '#9B0D14'))
 
         from config import school_logo_path
         self._logo_pending = None
         self._logo_reset = False
-        pix = QPixmap(school_logo_path())
+        pix = cloud.logo if cloud else QPixmap(school_logo_path())
         if pix.isNull():
             pix = self._scaled_default_logo()
         else:
@@ -1522,9 +1538,10 @@ class GeneralWidget(SettingsWidgetBase):
     def save(self):
         # read-modify-write，避免覆盖其它 Tab 的字段（countdowns / onduty_* 等）
         cfg = load_user_settings()
-        cfg['class_short_name'] = self.short_le.text().strip()
-        cfg['class_full_name'] = self.full_le.text().strip()
-        cfg['school_name'] = self.school_le.text().strip()
+        if not self.identity_cloud:
+            cfg['class_short_name'] = self.short_le.text().strip()
+            cfg['class_full_name'] = self.full_le.text().strip()
+            cfg['school_name'] = self.school_le.text().strip()
         cfg['auto_check_update'] = self.auto_update_cb.isChecked()
         cfg['startup_display'] = self.startup_display.currentData()
         cfg['desktop_bar'] = self.desktop_bar_cb.isChecked()
@@ -1717,10 +1734,14 @@ class ScheduleWidget(SettingsWidgetBase):
 
     def _load(self):
         try:
-            store = shared_store()
+            store = getattr(self, 'cloud_store', None) or shared_store()
             times = store.load_lesson_times()
             # 节数跟课程表对齐
-            rows = len(store.load_classlist())
+            if getattr(self, 'cloud_store', None):
+                times = {d: times.get(d) or [('00:00', '00:00')] for d in range(1, 6)}
+                rows = 0
+            else:
+                rows = len(store.load_classlist())
             self.editor.set_times(times, replace=True)
             if rows > 0:
                 self.editor.set_row_count(rows)
@@ -1733,6 +1754,11 @@ class ScheduleWidget(SettingsWidgetBase):
         return self._load()
 
     def save(self):
+        if getattr(self, 'cloud_store', None):
+            self.cloud_store.save_times(self.editor.collect())
+            self.changed.emit()
+            notify_saved(self)
+            return
         shared_store().save_lesson_times(self.editor.collect())
         self.changed.emit()
         notify_saved(self)
@@ -1861,7 +1887,8 @@ class CountdownWidget(SettingsWidgetBase):
         self.table.selectRow(target)
 
     def _load(self):
-        cfg = load_user_settings()
+        source = getattr(self, 'cloud_store', None)
+        cfg = source.snapshot['settings'] if source else load_user_settings()
         self.enabled_cb.setChecked(cfg.get('countdowns_enabled', True))
         self._update_hint(self.enabled_cb.isChecked())
         data = cfg.get('countdowns') or []
@@ -1895,6 +1922,11 @@ class CountdownWidget(SettingsWidgetBase):
             enabled = self.table.item(r, 2).checkState() == Qt.Checked
             items.append({'label': label, 'date': date, 'enabled': enabled})
 
+        if getattr(self, 'cloud_store', None):
+            self.cloud_store.request('edit/countdowns', dict(rows=items, enabled=self.enabled_cb.isChecked()))
+            self.changed.emit()
+            notify_saved(self)
+            return
         cfg = load_user_settings()
         cfg['countdowns_enabled'] = self.enabled_cb.isChecked()
         cfg['countdowns'] = items
@@ -2003,8 +2035,7 @@ class SettingsDialog(QDialog):
 
         # 保留原页面编号，外部跳转和未保存检查仍使用 tabs。
         order = [self.tabs.count() - 1, *range(self.tabs.count() - 1)]
-        if self.cloud is not None:
-            order.insert(1, order.pop())
+
         self.navigation.addItems([self.tabs.tabText(i) for i in order])
         self.navigation.ensurePolished()
         size = max(22, self.navigation.fontMetrics().height())
@@ -2058,10 +2089,10 @@ class SettingsDialog(QDialog):
                     button.hide()
                     button.setAutoDefault(False)
 
-        self._nav_items = {self.tabs.tabText(i): self.navigation.item(row)
-                           for row, i in enumerate(order)}
+        self._nav_rows = {self.tabs.tabText(i): row for row, i in enumerate(order)}
         if self.cloud is not None:
             self.cloud.changed.connect(self._sync_mode)
+            self.cloud.status_changed.connect(self._on_cloud_status)
             self._sync_mode()
         self._current_name = ''
         self.tabs.currentChanged.connect(self._switch_footer)
@@ -2071,12 +2102,103 @@ class SettingsDialog(QDialog):
         self._status_timer.timeout.connect(self._update_status)
         self._status_timer.start(400)
 
+    _cloud_tabs = {
+        '名单': ('edit_students',),
+        '课程': ('edit_courses', 'edit_weekly_classlist'),
+        '作息': ('edit_weekly_lesson_times',),
+        '倒计时': ('edit_countdowns',),
+        '消息': ('edit_messages',),
+    }
+
+    @property
+    def _nav_items(self):
+        return {name: self.navigation.item(row) for name, row in self._nav_rows.items()}
+
+    def _on_cloud_status(self):
+        if self.cloud.online:
+            self._sync_mode()
+
     def _sync_mode(self):
-        active = self.cloud.active
-        for name in ('名单', '课程', '作息', '值日生生成', '倒计时', '消息'):
-            self._nav_items[name].setHidden(active)
-        self.general_widget.identity_section.setVisible(not active)
+        cloud = self.cloud
+        active = cloud.active
+        self._nav_items['值日生生成'].setHidden(active)
+        identity = (active, cloud.generation, cloud.settings.get('class_full_name'),
+                    cloud.settings.get('school_name'), cloud.settings.get('theme_color'), cloud.logo.cacheKey())
+        if identity != getattr(self, '_identity', None):
+            self._identity = identity
+            clean = self._signature(self.general_widget) == self._snapshots.get('通用')
+            self.general_widget.load_identity(cloud if active else None)
+            if clean:
+                self._refresh_snapshot('通用')
+        self.general_widget.identity_section.setEnabled(not active)
         self.general_widget.wipe_btn.setEnabled(not active)
+        for name, keys in self._cloud_tabs.items():
+            page = self._tab_widgets()[name]
+            allowed = tuple(cloud.can(k) for k in keys) if active else ()
+            previous = getattr(page, '_scope', None)
+            scope = (cloud.generation, allowed)
+            if previous == scope:
+                continue
+            page._scope = scope
+            hidden = active and not any(allowed)
+            self._nav_items[name].setHidden(hidden)
+            page.setEnabled(not hidden)
+            page.cloud_store = None
+            if name == '课程':
+                for control in (page.course_list, page.add_course_btn, page.del_course_btn):
+                    control.setEnabled(not active or allowed[0])
+                for control in (page.table_view, page.add_row_btn, page.del_row_btn, page.import_btn):
+                    control.setEnabled(not active or allowed[1])
+            if name != '消息' and previous is not None:
+                if not active:
+                    page.reset()
+                self._refresh_snapshot(name)
+            if getattr(self, '_current_name', '') == name:
+                if hidden:
+                    self.navigation.setCurrentItem(self._nav_items['班级同步'])
+                elif active:
+                    self._load_cloud_page(name)
+
+    def _load_cloud_page(self, name, force=False):
+        if name not in self._cloud_tabs or name == '消息' or not self.cloud or not self.cloud.active:
+            return False
+        from services.cloud_store import CloudStore
+        page = self._tab_widgets()[name]
+        if getattr(page, 'cloud_store', None) and not force:
+            return True
+        if not self.cloud.snapshot or self._nav_items[name].isHidden():
+            self.navigation.setCurrentItem(self._nav_items['班级同步'])
+            return True
+        try:
+            page.cloud_store = CloudStore(self.cloud)
+            if name == '名单':
+                page.cloud_store.read('students')
+            elif name == '课程':
+                for key in ('courses', 'weekly_classlist'):
+                    if self.cloud.can('edit_' + key):
+                        page.cloud_store.read(key)
+            elif name == '作息':
+                page.cloud_store.read('weekly_lesson_times')
+            page.reset()
+            self._refresh_snapshot(name)
+        except ValueError as error:
+            page.cloud_store = None
+            self.navigation.setCurrentItem(self._nav_items['班级同步'])
+            QMessageBox.warning(self, '读取失败', str(error))
+        return True
+
+    def _save_page(self, name, page):
+        if self.cloud and self.cloud.active and name in self._cloud_tabs:
+            if not getattr(page, 'cloud_store', None) or self._nav_items[name].isHidden():
+                return False
+            try:
+                page.save()
+            except ValueError as error:
+                QMessageBox.warning(self, '保存失败', str(error))
+                return False
+        else:
+            page.save()
+        return True
 
     def _open_roster_page(self):
         self.navigation.setCurrentItem(self._nav_items['名单'])
@@ -2085,6 +2207,7 @@ class SettingsDialog(QDialog):
         if self._current_name:
             self._update_status()
         self._current_name = self.tabs.tabText(index)
+        self._load_cloud_page(self._current_name)
         manual = self._current_name not in ('提醒', '消息', '班级同步')
         self.save_btn.setVisible(manual)
         self.reset_btn.setVisible(manual)
@@ -2117,11 +2240,13 @@ class SettingsDialog(QDialog):
         self.status_l.setText(status)
 
     def _save_current(self):
-        self._tab_widgets()[self._current_name].save()
+        self._save_page(self._current_name, self._tab_widgets()[self._current_name])
         self._update_status()
 
     def _reset_current(self):
         name = self._current_name
+        if self._load_cloud_page(name, force=True):
+            return
         if self._tab_widgets()[name].reset() is False:
             QMessageBox.warning(self, '重置失败', '无法读取已保存的设置，请稍后重试。')
             return
@@ -2361,7 +2486,8 @@ class SettingsDialog(QDialog):
             widget = self._tab_widgets().get(name)
             if widget is None:
                 continue
-            widget.save()
+            if not self._save_page(name, widget):
+                return False
             if self._signature(widget) != self._snapshots.get(name):
                 index = self._tab_index(widget)
                 if index >= 0:

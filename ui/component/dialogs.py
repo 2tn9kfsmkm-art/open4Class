@@ -106,8 +106,9 @@ class showDialog(QDialog, Ui_Dialog):
 class wn_random(showDialog):
     from random import choice
 
-    def __init__(self, parent=None, data=None):
+    def __init__(self, parent=None, data=None, pick=None):
         super().__init__(parent)
+        self.pick = pick
         self.data = data if data is not None else []
         # 随机点人是要投到教室大屏上给全班看的：
         # 名字是主角（更大更粗），按钮退居次要，避免视觉重心跑到按钮上。
@@ -117,7 +118,12 @@ class wn_random(showDialog):
         self.setupRandom()
 
     def setupRandom(self):
-        if self.data:
+        if self.pick:
+            try:
+                self.show_l.setText(self.pick() or '无学生')
+            except (ValueError, TypeError):
+                self.show_l.setText('请检查连接和名单')
+        elif self.data:
             self.show_l.setText(self.choice(self.data))
         else:
             self.show_l.setText('无学生')

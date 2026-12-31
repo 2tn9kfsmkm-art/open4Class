@@ -1102,7 +1102,7 @@ class MainV2(TopStripMixin, QWidget):
 
     def _edit_classlist(self, slot: int):
         view = self.main.classlist_tv
-        model = view.model()
+        model = self._class_data().get("model_classlist_today") if getattr(getattr(self.main, "cloud", None), "active", False) else view.model()
         index = (model.index(slot, 0)
                  if model is not None and 0 <= slot < model.rowCount()
                  else QModelIndex())

@@ -1,17 +1,15 @@
 """班级绑定、同步状态与教师授权的班务操作。"""
-from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTime, QDate
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QScrollArea, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
 
 from services.class_cloud import import_payload, school_certificate, valid_server
-from ui.component.time_picker import ScheduleTimeEdit
-from ui.component.date_picker import DateButton
+from services.sync_policy import capability
 
 
 def label(text):
@@ -140,17 +138,6 @@ class CloudPage(QWidget):
         row.addStretch()
         self.perms = label('')
         box.addWidget(self.perms)
-        self.editors = {}
-        for key, text in [('classlist', '调整今日课表'), ('lesson-times', '调整今日作息'),
-                          ('onduty', '调整今日值日'), ('messages', '发布班级通知'),
-                          ('weekly_classlist', '每周课表'), ('weekly_lesson_times', '每周作息'),
-                          ('countdowns', '倒计时'), ('students', '学生名单'), ('courses', '课程管理')]:
-            row = QHBoxLayout()
-            box.addLayout(row)
-            caption = label(text)
-            row.addWidget(caption, 1)
-            self.editors[key] = button(row, '修改', lambda _, k=key: open_cloud_action(settings, k))
-            self.editors[key].caption = caption
         self.migrate = button(box, '将本机班级数据导入云端空班级…', self.upload)
         box.addStretch()
         cloud.status_changed.connect(self.refresh)
@@ -170,12 +157,6 @@ class CloudPage(QWidget):
         self.local.setVisible(cloud.active)
         self.sync.setVisible(bool(binding.get('deviceToken')))
         self.migrate.setVisible(cloud.online)
-        for key, btn in self.editors.items():
-            btn.setVisible(cloud.active)
-            btn.caption.setVisible(cloud.active)
-            btn.setEnabled(cloud.can(capability(key)))
-            btn.setText(('新建' if key == 'messages' else '修改') if btn.isEnabled()
-                        else ('未授权' if cloud.online else '当前离线'))
         self.perms.setText('班主任可在教师网页的「教室设备」中逐项授权。应用、提醒和显示偏好仍由本机管理。'
                            if cloud.active else '绑定不会覆盖本机班级，也不会自动上传学生名单。')
 
@@ -281,328 +262,115 @@ class Migration(QDialog):
             self.note.setText(obj.get('message', '请检查连接，并先在教师网页确认是否已导入。'))
 
 
-def capability(key):
-    if key in ('classlist', 'lesson-times', 'onduty'):
-        return 'edit_today_' + key.replace('-', '_')
-    return 'edit_' + key
+def today_dialog(cloud, key, lesson=None):
+    from core.onduty_cell import split_cell
+    from pandas import DataFrame
+    from services.cloud_store import CloudStore, period_rows, slots
+    from ui.component.temp_schedule_editor import TempScheduleEditor
+    from ui.window.table_editor import TableEditor
+    from ui.window.today_onduty_editor import TodayOndutyEditor
+
+    store = CloudStore(cloud)
+    day = store.day
+    if key == 'onduty':
+        names = store.names('students')
+        jobs = store.snapshot['settings'].get('onduty_jobs', [])
+        values = cloud.data['model_onduty_today']._df.iloc[:, 0].tolist()
+
+        def save(frame):
+            rows = []
+            for text in frame.iloc[:, 0].fillna(''):
+                if str(text).strip():
+                    name, job = split_cell(str(text), names=names, jobs=jobs)
+                    rows.append(dict(slot_index=len(rows)+1, student_name=name, job=job))
+            store.request('today/onduty', dict(date=day, rows=rows))
+
+        dialog = TodayOndutyEditor(DataFrame({day: values}), day, names, jobs, save)
+    else:
+        courses = list(cloud.courses)
+        times = list(cloud.times)
+        can_courses = cloud.can('edit_today_classlist')
+        can_times = cloud.can('edit_today_lesson_times')
+        original = slots(store.read('today')) if can_times else times
+        count = max(1, len(courses), len(times))
+        side = TempScheduleEditor(rows=count)
+        side.set_original(original)
+        side.set_times(times)
+        initial = side._values()
+        side.setEnabled(can_times)
+
+        def save(frame):
+            values = frame.iloc[:, 0].fillna('').tolist()
+            payload = dict(date=day)
+            changed = side._values() != initial
+            if can_times and changed:
+                time_data = dict(rows=period_rows(side._values()), reset=side._values() == original)
+                if not can_courses:
+                    store.request('today/lesson-times', dict(time_data, date=day))
+                    return
+                payload['times'] = time_data
+            if can_courses:
+                payload['rows'] = [dict(lesson_index=i, course_name=str(v).strip())
+                                   for i, v in enumerate(values, 1)]
+                store.request('today/classlist', payload)
+
+        selected = [(lesson.row(), 0)] if lesson is not None and lesson.isValid() else []
+        frame = DataFrame({'今天': courses + [''] * (count-len(courses))})
+        dialog = TableEditor(frame, selected_index=selected, filter=store.names('courses'),
+                             title='调整课表', on_save=save, savepath='', default_simple=True,
+                             show_size=f'{count+1}x5', row_ops=True, side_widget=side)
+        if not can_courses:
+            dialog.Onduty_tableView.setEnabled(False)
+
+    def check():
+        if (not cloud.snapshot or cloud.snapshot['date'] != day or
+                cloud.generation != store.generation or not cloud.can(capability(key))):
+            dialog.reject()
+    cloud.changed.connect(check)
+    dialog.finished.connect(lambda _: cloud.changed.disconnect(check))
+    return dialog
 
 
-def open_cloud_action(main, key, mid=None):
+def open_cloud_action(main, key, mid=None, lesson=None):
+    from ui.component.dialogs import wn_random
+    from ui.window.message_manager import MessageManager
+    from services.cloud_store import CloudStore
+
     cloud = main.cloud
     if key == 'random':
-        def picked(status, obj):
-            QMessageBox.information(main, '随机点名', obj.get('name') or '请检查服务器连接和班级名单。')
-        if cloud.online:
-            cloud.device('random-pick', {}, picked)
+        if not cloud.online:
+            return
+        if main.reuse_dialog('wn_random'):
+            main.wn_random.retry()
+            return
+        dialog = main.track_dialog('wn_random', wn_random(pick=lambda: CloudStore(cloud).request(
+            'random-pick', {}).get('name')))
+        dialog.show()
+        dialog.raise_()
         return
     if not cloud.snapshot:
         return
     if key == 'onduty' and cloud.snapshot.get('invalidDuty'):
         QMessageBox.warning(main, '值日名单待修正', '请班主任先在教师网页的「值日安排」中修正名单外的学生。')
         return
+    if key == 'classlist' and not cloud.can(capability(key)):
+        key = 'lesson-times'
     if not mid and not cloud.can(capability(key)):
-        QMessageBox.information(main, '班级同步', '当前只读。请检查网络和教师端授予的编辑权限。')
+        QMessageBox.information(main, '班级同步', '当前只读，请检查网络和教师端授权。')
         return
-    if key in ('students', 'courses', 'weekly_classlist', 'weekly_lesson_times', 'countdowns'):
-        dialog = CloudLists(cloud, key, main)
-    else:
-        dialog = CloudEditor(cloud, key, mid, main)
-    dialog.exec()
-    dialog.deleteLater()
-
-
-class CloudEditor(QDialog):
-    def __init__(self, cloud, key, mid, parent):
-        super().__init__(parent)
-        self.cloud, self.key, self.mid = cloud, key, mid
-        self.snapshot = cloud.snapshot
-        self.saving = False
-        self.setWindowTitle({'classlist': '今日课表', 'lesson-times': '今日作息',
-                             'onduty': '今日值日', 'messages': '班级通知'}[key])
-        self.resize(640, 540)
-        box = QVBoxLayout(self)
-        self.note = label('修改仅影响今天。' if key != 'messages' else '')
-        box.addWidget(self.note)
-        editable = cloud.can(capability(key))
-        self.fields = []
-        if key == 'messages':
-            msg = next((m for m in self.snapshot['messages'] if m['id'] == mid), {})
-            self.title = QLineEdit(msg.get('title', ''))
-            self.title.setPlaceholderText('标题')
-            self.body = QTextEdit()
-            self.body.setAcceptRichText(False)
-            self.body.setPlainText(msg.get('body', ''))
-            self.author = QLineEdit(msg.get('author', ''))
-            self.author.setPlaceholderText('署名')
-            for field in (self.title, self.body, self.author):
-                field.setReadOnly(not editable)
-                box.addWidget(field)
-        else:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            area = QWidget()
-            self.form = QFormLayout(area)
-            scroll.setWidget(area)
-            box.addWidget(scroll)
-            values = {'classlist': [[v] for v in cloud.courses], 'lesson-times': cloud.times,
-                      'onduty': [(r['student_name'], r['job']) for r in self.snapshot['onduty']]}[key]
-            for value in values:
-                self.add_row(value)
-            row = QHBoxLayout()
-            box.addLayout(row)
-            button(row, '添加一行', lambda: self.add_row())
-            button(row, '删除末行', self.remove_row)
-            if key != 'onduty':
-                button(row, '恢复周模板', lambda: self.send({'reset': True}))
-        footer = QHBoxLayout()
-        box.addLayout(footer)
-        if editable and mid:
-            button(footer, '删除通知', self.delete_message)
-        footer.addStretch()
-        button(footer, '关闭', self.reject)
-        if editable:
-            button(footer, '保存到云端', self.save, True)
-        cloud.changed.connect(self.check)
-
-    def check(self):
-        if not self.cloud.snapshot or self.cloud.snapshot['date'] != self.snapshot['date']:
-            self.done(QDialog.Rejected)
-        elif not self.mid and not self.cloud.can(capability(self.key)):
-            self.done(QDialog.Rejected)
-        elif self.cloud.snapshot['revision'] != self.snapshot['revision']:
-            if self.mid and not self.cloud.can('edit_messages'):
-                self.done(QDialog.Rejected)
-            else:
-                self.note.setText('班级数据已更新，请重新打开后再修改。')
-
-    def add_row(self, values=None):
-        if len(self.fields) >= 50:
-            return
-        layout = QHBoxLayout()
-        cells = []
-        if self.key == 'lesson-times':
-            for title, value in zip(('上课时间', '下课时间'), values or ('08:00', '08:40')):
-                cell = ScheduleTimeEdit(title)
-                cell.setTime(QTime.fromString(value, 'HH:mm'))
-                cells.append(cell)
-            if values and tuple(values) == ('00:00', '00:00'):
-                cells[0].setProperty('emptyPeriod', True)
-        else:
-            hints = ('姓名', '职务') if self.key == 'onduty' else ('课程名',)
-            for i, hint in enumerate(hints):
-                cell = QLineEdit(values[i] if values else '')
-                cell.setPlaceholderText(hint)
-                cells.append(cell)
-        for cell in cells:
-            layout.addWidget(cell)
-        self.fields.append(cells)
-        self.form.addRow(str(len(self.fields)), layout)
-
-    def remove_row(self):
-        if self.fields:
-            self.fields.pop()
-            self.form.removeRow(len(self.fields))
-
-    def delete_message(self):
-        if QMessageBox.question(self, '删除通知', '确定删除该班级通知？',
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            self.send(dict(action='delete', id=self.mid))
-
-    def save(self):
-        if self.key == 'messages':
-            data = dict(action='update' if self.mid else 'create', title=self.title.text(),
-                        body=self.body.toPlainText(), author=self.author.text())
-            if self.mid:
-                data['id'] = self.mid
-            self.send(data)
-            return
-        rows = []
-        for i, fields in enumerate(self.fields, 1):
-            if self.key == 'classlist':
-                rows.append(dict(lesson_index=i, course_name=fields[0].text().strip()))
-            elif self.key == 'onduty':
-                if not fields[0].text().strip():
-                    self.note.setText(f'第 {i} 行请填写本班在册学生姓名。')
-                    fields[0].setFocus()
-                    return
-                rows.append(dict(slot_index=i, student_name=fields[0].text().strip(),
-                                 job=fields[1].text().strip()))
-            else:
-                start, end = [field.time().toString('HH:mm') for field in fields]
-                if fields[0].property('emptyPeriod') and start == end == '00:00':
-                    continue
-                if start >= end or (rows and start < rows[-1]['end_time']):
-                    self.note.setText(f'请检查第 {i} 节的起止时间及与上一节的间隔。')
-                    return
-                rows.append(dict(period_index=i, start_time=start, end_time=end))
-        self.send(dict(rows=rows))
-
-    def send(self, body):
-        cloud = self.cloud
-        if (not cloud.can(capability(self.key)) or self.snapshot['date'] != date.today().isoformat()
-                or cloud.snapshot['revision'] != self.snapshot['revision']):
-            self.note.setText('已离线、权限或数据已变更。请重新打开核对。')
-            return
-        route = 'messages'
-        if self.key != 'messages':
-            route = 'today/' + self.key
-            body['date'] = self.snapshot['date']
-        body['expectedRevision'] = self.snapshot['revision']
-        self.saving = True
-        self.setEnabled(False)
-        cloud.device(route, body, self.saved)
-
-    def reject(self):
-        if not self.saving:
-            super().reject()
-
-    def saved(self, status, obj):
-        self.saving = False
-        self.setEnabled(True)
-        if status == 200:
-            self.accept()
-            self.cloud.poll()
-        else:
-            self.note.setText(obj.get('message', '无法确认保存结果，请检查连接并重新同步。'))
-
-
-class CloudLists(QDialog):
-    """按需请求授权数据，退出后销毁，不将完整名单写入本地数据库。"""
-    def __init__(self, cloud, key, parent):
-        super().__init__(parent)
-        self.cloud = cloud
-        self.key = key
-        self.weekly = key.startswith('weekly_')
-        self.revision = cloud.snapshot['revision']
-        self.loading = None
-        self.saving = False
-        self.setWindowTitle({'students': '学生名单', 'courses': '课程管理', 'countdowns': '倒计时',
-                             'weekly_classlist': '每周课表', 'weekly_lesson_times': '每周作息'}[key])
-        self.resize(670, 600)
-        box = QVBoxLayout(self)
-        self.note = label('正在读取云端数据…')
-        box.addWidget(self.note)
-        self.tabs = QTabWidget()
-        self.tabs.tabBar().setVisible(self.weekly)
-        self.forms, self.rows = [], []
-        for day in ('一二三四五六日' if self.weekly else '一'):
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            area = QWidget()
-            self.forms.append(QFormLayout(area))
-            self.rows.append([])
-            scroll.setWidget(area)
-            self.tabs.addTab(scroll, '周' + day)
-        box.addWidget(self.tabs)
-        actions = QHBoxLayout()
-        box.addLayout(actions)
-        self.add_btn = button(actions, '添加一行', lambda: self.add(self.tabs.currentIndex(), {}))
-        actions.addStretch()
-        button(actions, '取消', self.reject)
-        self.submit = button(actions, '保存到云端', self.save, True)
-        self.submit.setEnabled(False)
-        self.add_btn.setEnabled(False)
-        cloud.changed.connect(self.check)
-        if key == 'countdowns':
-            self.loaded(200, dict(rows=cloud.settings['countdowns'], revision=self.revision))
-        else:
-            self.loading = cloud.device('edit/' + key, None, self.loaded)
-
-    def reject(self):
-        if not self.saving:
-            super().reject()
-
-    def done(self, result):
-        if self.loading:
-            self.loading.abort()
-        super().done(result)
-
-    def check(self):
-        if not self.cloud.can(capability(self.key)):
-            self.done(QDialog.Rejected)
-        elif self.cloud.snapshot['revision'] != self.revision:
-            self.note.setText('数据有变化，请重新打开后再修改。')
-            self.submit.setEnabled(False)
-
-    def loaded(self, status, obj):
-        self.loading = None
-        if status != 200 or obj.get('revision') != self.revision:
-            self.note.setText('无法读取，权限或数据可能已变更，请同步后重新打开。')
-            return
-        for item in obj['rows']:
-            index = item.get('weekday', 1) - 1
-            slot = item.get('lesson_index', item.get('period_index', 1))
-            while len(self.rows[index]) < slot - 1:
-                self.add(index, {'start_time': '00:00', 'end_time': '00:00', 'gap': True})
-            self.add(index, item)
-        self.note.setText('保存会同步到本班所有设备。' + ('临时调整优先于周模板。' if self.weekly else ''))
-        self.add_btn.setEnabled(True)
-        self.submit.setEnabled(True)
-
-    def add(self, day, item):
-        if self.weekly and len(self.rows[day]) >= 50:
-            return
-        line = QHBoxLayout()
-        if self.key == 'weekly_lesson_times':
-            fields = [ScheduleTimeEdit('上课时间'), ScheduleTimeEdit('下课时间')]
-            fields[0].setTime(QTime.fromString(item.get('start_time', '08:00'), 'HH:mm'))
-            fields[1].setTime(QTime.fromString(item.get('end_time', '08:40'), 'HH:mm'))
-            fields[0].setProperty('emptyPeriod', bool(item.get('gap')))
-        elif self.key == 'countdowns':
-            fields = [QLineEdit(item.get('label', '')), DateButton(
-                QDate.fromString(item['date'], Qt.ISODate) if item else QDate.currentDate())]
-        else:
-            fields = [QLineEdit(item.get('course_name' if self.weekly else 'name', ''))]
-        for field in fields:
-            line.addWidget(field)
-        row = (item.get('id'), fields)
-        self.rows[day].append(row)
-        button(line, '移除', lambda: self.remove(day, row))
-        self.forms[day].addRow(str(len(self.rows[day])), line)
-
-    def remove(self, day, row):
-        i = self.rows[day].index(row)
-        self.rows[day].pop(i)
-        form = self.forms[day]
-        form.removeRow(i)
-        for j in range(i, form.rowCount()):
-            form.itemAt(j, QFormLayout.LabelRole).widget().setText(str(j+1))
-
-    def save(self):
-        if not self.cloud.can(capability(self.key)):
-            self.note.setText('无法保存，请检查连接和权限。')
-            return
-        rows = []
-        for day, items in enumerate(self.rows, 1):
-            previous = ''
-            for i, (rid, fields) in enumerate(items, 1):
-                if self.key == 'weekly_lesson_times':
-                    start, end = [v.time().toString('HH:mm') for v in fields]
-                    if fields[0].property('emptyPeriod') and start == end == '00:00':
-                        continue
-                    if start < previous or start >= end:
-                        self.tabs.setCurrentIndex(day-1)
-                        self.note.setText(f'请检查第 {i} 节的起止时间。')
-                        return
-                    previous = end
-                    rows.append(dict(weekday=day, period_index=i, start_time=start, end_time=end))
-                elif self.weekly:
-                    rows.append(dict(weekday=day, lesson_index=i, course_name=fields[0].text().strip()))
-                elif self.key == 'countdowns':
-                    rows.append(dict(label=fields[0].text().strip(), date=fields[1].date().toString(Qt.ISODate)))
-                else:
-                    rows.append(dict(id=rid, name=fields[0].text().strip()))
-        route = {'weekly_classlist': 'weekly/classlist',
-                 'weekly_lesson_times': 'weekly/lesson-times'}.get(self.key, 'edit/' + self.key)
-        self.saving = True
-        self.setEnabled(False)
-        self.cloud.device(route, dict(rows=rows, expectedRevision=self.revision), self.saved)
-
-    def saved(self, status, obj):
-        self.saving = False
-        self.setEnabled(True)
-        if status == 200:
-            self.accept()
-            self.cloud.poll()
-        else:
-            self.note.setText(obj.get('message', '请检查连接并重新同步。'))
+    if key == 'messages':
+        dialog = MessageManager(main, mid, store=CloudStore(cloud))
+        dialog.exec()
+        dialog.deleteLater()
+        return
+    attr = 'wn_Onduty' if key == 'onduty' else 'wn_classlist'
+    if main.reuse_dialog(attr):
+        return
+    try:
+        dialog = today_dialog(cloud, key, lesson)
+    except ValueError as error:
+        QMessageBox.warning(main, '读取失败', str(error))
+        return
+    main.track_dialog(attr, dialog)
+    dialog.show()
+    dialog.raise_()

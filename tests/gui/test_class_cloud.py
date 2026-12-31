@@ -6,7 +6,8 @@ import pytest
 from core.models import OndutyEntry
 from data.sqlite_repo import SqliteRepository
 from services.class_cloud import Cloud, KEY, import_payload, school_certificate, valid_server
-from ui.window.cloud_settings import CloudLists, CloudEditor
+from ui.window.cloud_settings import today_dialog
+from services.cloud_store import CloudStore
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def test_other_class_and_revocation(cloud):
 
 def test_permission_revocation_closes_editor(qtbot, cloud):
     cloud.receive(200, snapshot(edit_today_onduty=True))
-    editor = CloudEditor(cloud, 'onduty', None, None)
+    editor = today_dialog(cloud, 'onduty')
     qtbot.addWidget(editor)
     editor.show()
     cloud.receive(200, snapshot(edit_today_onduty=False))
@@ -75,12 +76,8 @@ def test_permission_revocation_closes_editor(qtbot, cloud):
 def test_sparse_times_survive_both_editors(qtbot, cloud):
     data = snapshot(edit_today_lesson_times=True, edit_weekly_lesson_times=True)
     cloud.receive(200, data)
-    editor = CloudEditor(cloud, 'lesson-times', None, None)
-    qtbot.addWidget(editor)
+    from ui.window.table_editor import TableEditor
     calls = []
-    editor.send = calls.append
-    editor.save()
-    assert calls[-1]['rows'] == data['lesson_times']
     weekly = [dict(data['lesson_times'][0], weekday=3)]
 
     def request(route, body, callback):
@@ -88,11 +85,19 @@ def test_sparse_times_survive_both_editors(qtbot, cloud):
             callback(200, dict(revision=1, rows=weekly))
         else:
             calls.append(body)
+            callback(200, dict(revision=2))
 
     cloud.device = request
-    dialog = CloudLists(cloud, 'weekly_lesson_times', None)
-    qtbot.addWidget(dialog)
-    dialog.save()
+    cloud.poll = lambda: None
+    editor = today_dialog(cloud, 'lesson-times')
+    qtbot.addWidget(editor)
+    assert isinstance(editor, TableEditor)
+    from PySide6.QtCore import QTime
+    editor.side_widget.time_edits(1)[1].setTime(QTime(9, 45))
+    editor.save()
+    assert calls[-1]['rows'] == [dict(data['lesson_times'][0], end_time='09:45')]
+    store = CloudStore(cloud)
+    store.save_times(store.load_lesson_times())
     assert calls[-1]['rows'] == weekly
 
 
@@ -105,11 +110,15 @@ def test_roster_requested_only_when_editing(qtbot, cloud):
         if body is None:
             callback(200, dict(revision=1, rows=[dict(id='one', name='云端学生')]))
 
+        else:
+            callback(200, dict(revision=2))
+
+    cloud.poll = lambda: None
     cloud.device = request
-    dialog = CloudLists(cloud, 'students', None)
-    qtbot.addWidget(dialog)
+    store = CloudStore(cloud)
+    assert store.names("students") == ["云端学生"]
     assert calls == [('edit/students', None)]
-    dialog.save()
+    store.save_students(["云端学生"])
     assert calls[-1][1]['expectedRevision'] == 1
     assert '云端学生' not in str(cloud.repo.get_kv(KEY))
 
@@ -143,3 +152,104 @@ def test_school_lan_address_and_certificate_scope(cloud):
     cloud.pair('https://192.168.1.100:8443', '123456',
                lambda ok, reason: failures.append((ok, reason)), ca='invalid')
     assert not failures[0][0] and '证书' in failures[0][1]
+
+
+@pytest.mark.parametrize("revision", [1, 2])
+def test_invalid_snapshot_does_not_replace_offline_data(cloud, revision):
+    cloud.receive(200, snapshot(edit_messages=True))
+    previous = cloud.repo.get_kv(KEY)
+    broken = snapshot(edit_messages=True)
+    broken.update(revision=revision, messages=[dict(id="missing-fields", updated_at="test")])
+    cloud.receive(200, broken)
+    assert cloud.repo.get_kv(KEY) == previous
+    assert not cloud.can("edit_messages")
+    assert cloud.courses == ["", "数学"]
+
+
+def test_qt_sync_transport(qtbot, cloud):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from services.backend_sync import MAX_RESPONSE_BYTES
+
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            calls.append((self.path, self.headers.get("Authorization"),
+                          self.headers.get("X-Open4Class-Device")))
+            redirect = self.path.endswith("/redirect")
+            self.send_response(302 if redirect else 200)
+            if redirect:
+                self.send_header("Location", "/unexpected")
+            self.end_headers()
+            try:
+                if self.path.endswith("/big"):
+                    self.wfile.write(b" " * MAX_RESPONSE_BYTES)
+                self.wfile.write(b'{"ok":true}')
+            except ConnectionError:
+                pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.do_GET()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            def send(route, user=False):
+                results = []
+                cloud.request(url, route, {} if user else None,
+                              lambda code, data: results.append((code, data)),
+                              user=user, token="teacher" if user else "device")
+                qtbot.waitUntil(lambda: bool(results), timeout=5000)
+                return results[0]
+
+            assert send("snapshot") == (200, {"ok": True})
+            assert send("import", True) == (200, {"ok": True})
+            assert send("redirect")[0] == 0
+            assert send("big")[0] == 0
+            assert calls == [("/api/snapshot", None, "device"),
+                             ("/api/import", "teacher", None),
+                             ("/api/redirect", None, "device"),
+                             ("/api/big", None, "device")]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_bad_cached_snapshot_keeps_pairing(cloud):
+    cloud.repo.set_kv(KEY, dict(cloud.state, snapshot={"class": None}))
+    again = Cloud(repo=cloud.repo)
+    assert again.active and not again.snapshot
+    again.receive(200, snapshot())
+    assert again.online and again.courses == ["", "数学"]
+    again.deleteLater()
+
+
+def test_weekly_grant_restores_original_tab(qtbot, cloud):
+    from PySide6.QtWidgets import QWidget
+    from ui.window.settings_window import SettingsDialog
+    cloud.receive(200, snapshot())
+    parent = QWidget()
+    parent.cloud = cloud
+    qtbot.addWidget(parent)
+    settings = SettingsDialog(parent)
+    assert settings.general_widget.full_le.text() == '云端班级'
+    assert not settings.general_widget.full_le.isEnabled()
+    assert settings._nav_items['课程'].isHidden()
+    cloud.receive(200, snapshot(edit_weekly_classlist=True, edit_weekly_lesson_times=True))
+    assert not settings._nav_items['课程'].isHidden()
+    assert not settings._nav_items['作息'].isHidden()
+    assert not settings.course_widget.course_list.isEnabled()
+    assert settings.course_widget.table_view.isEnabled()
+    cloud.device = lambda route, body, done: done(200, dict(revision=1, rows=[]))
+    settings.navigation.setCurrentItem(settings._nav_items['课程'])
+    assert settings.course_widget.cloud_store
+    cloud.receive(200, snapshot())
+    assert settings._nav_items['课程'].isHidden()
+    assert settings._current_name == '班级同步'

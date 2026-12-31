@@ -19,8 +19,9 @@ from data.store import shared_store
 class MessageManager(QDialog):
     """左侧消息列表，右侧编辑单条消息。"""
 
-    def __init__(self, parent=None, message_id: int | None = None):
+    def __init__(self, parent=None, message_id: int | str | None = None, *, store=None):
         super().__init__(parent)
+        self.store = store if store is not None else shared_store()
         self.setWindowTitle('消息管理')
         screen = self.screen().availableGeometry()
         self.resize(min(int(screen.width() * .88), max(1040, int(screen.width() * .62))),
@@ -102,17 +103,28 @@ class MessageManager(QDialog):
         rv.addLayout(actions)
         root.addWidget(right, 1)
 
+        if store is not None:
+            self.date_edit.setEnabled(False)
+            self.time_edit.setEnabled(False)
+            if not store.cloud.can('edit_messages'):
+                for widget in (self.new_btn, self.save_btn, self.title_edit, self.author_edit, self.body_edit):
+                    widget.setEnabled(False)
+            store.cloud.changed.connect(self._check_binding)
         self._reload()
         if message_id is not None:
-            self._select_id(int(message_id))
+            self._select_id(message_id)
         else:
             self.new_message()
 
     # ------------------------------------------------------------------
+    def _check_binding(self):
+        if self.store.generation != self.store.cloud.generation or not self.store.cloud.snapshot:
+            self.reject()
+
     def _reload(self, select_id=None):
         self._loading = True
         self.list.clear()
-        messages = shared_store().load_messages()
+        messages = self.store.load_messages()
         for message in messages:
             when = message.created_at.strftime('%m-%d %H:%M')
             author = message.author or '未署名'
@@ -121,7 +133,7 @@ class MessageManager(QDialog):
             self.list.addItem(item)
         self._loading = False
         if select_id is not None:
-            self._select_id(int(select_id))
+            self._select_id(select_id)
 
     def _select_id(self, message_id):
         for row in range(self.list.count()):
@@ -134,7 +146,7 @@ class MessageManager(QDialog):
     def _current_message(self):
         if self._current_id is None:
             return None
-        for message in shared_store().load_messages():
+        for message in self.store.load_messages():
             if message.id == self._current_id:
                 return message
         return None
@@ -145,7 +157,7 @@ class MessageManager(QDialog):
         message_id = current.data(Qt.ItemDataRole.UserRole)
         if message_id is None:
             return
-        for message in shared_store().load_messages():
+        for message in self.store.load_messages():
             if message.id == message_id:
                 self._load_message(message)
                 break
@@ -158,7 +170,7 @@ class MessageManager(QDialog):
         when = QDateTime(message.created_at)
         self.date_edit.setDate(when.date())
         self.time_edit.setTime(when.time())
-        self.del_btn.setEnabled(True)
+        self.del_btn.setEnabled(self.save_btn.isEnabled())
 
     # ------------------------------------------------------------------
     def new_message(self):
@@ -185,19 +197,19 @@ class MessageManager(QDialog):
         if not isinstance(when, datetime):
             when = datetime.now()
         try:
-            message_id = shared_store().save_message(
+            message_id = self.store.save_message(
                 self._current_id, title, body,
                 self.author_edit.text().strip(), when)
         except Exception as e:                    # noqa: BLE001
             QMessageBox.warning(self, '保存失败', f'{e!r}')
             return
-        self._current_id = int(message_id)
+        self._current_id = message_id
         self._reload(select_id=self._current_id)
         self._load_by_id(self._current_id)
 
     def _load_by_id(self, message_id):
         message = next(
-            (m for m in shared_store().load_messages() if m.id == message_id),
+            (m for m in self.store.load_messages() if m.id == message_id),
             None)
         if message is not None:
             self._load_message(message)
@@ -210,7 +222,11 @@ class MessageManager(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if ans != QMessageBox.StandardButton.Yes:
             return
-        shared_store().delete_message(self._current_id)
+        try:
+            self.store.delete_message(self._current_id)
+        except ValueError as error:
+            QMessageBox.warning(self, '删除失败', str(error))
+            return
         self._current_id = None
         self._reload()
         self.new_message()

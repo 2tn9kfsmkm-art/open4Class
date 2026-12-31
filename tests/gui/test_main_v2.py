@@ -100,8 +100,12 @@ class TestEditors:
         row.mouseDoubleClickEvent(None)
         assert v2.main.opened[-1] == ('onduty', '袁紫凝 扫')
 
-    def test_schedule_card_has_contrast(self, v2):
+    @pytest.mark.parametrize("current", [False, True])
+    def test_schedule_card_has_contrast(self, v2, current, monkeypatch):
         """回归：容器内联样式曾把卡片/文字打回默认色，白字白底看不见。"""
+        from ui.tokens import COLORS
+        monkeypatch.setattr(v2, '_lesson_window', lambda: (1,) if current else None)
+        v2._refresh_schedule()
         card = _schedule_cards(v2)[0]
         assert 'background' in card.styleSheet()
         labels = card.findChildren(QLabel)
@@ -110,7 +114,13 @@ class TestEditors:
         need = max(lbl.fontMetrics().height() for lbl in labels) + 8
         assert card.height() >= need
         colors = ' '.join(lbl.styleSheet() for lbl in labels)
-        assert '#FFFFFF' in colors.upper()
+        if current:
+            assert 'background: #FFFFFF' in card.styleSheet()
+            assert COLORS['primary-deep'].upper() in colors.upper()
+            assert '#FFFFFF' not in colors.upper()
+        else:
+            assert 'background: rgba(' in card.styleSheet()
+            assert '#FFFFFF' in colors.upper()
         # 侧栏底色必须是「只命中容器」的规则，不能是不带选择器的内联样式
         assert 'QWidget#v2Schedule' in v2.schedule_wrap.styleSheet()
         assert v2.sidebar.objectName() == 'v2Schedule'

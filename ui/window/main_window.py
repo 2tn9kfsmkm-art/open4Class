@@ -951,7 +951,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     def openWn_classlist(self, lesson: QModelIndex|None = None):
         if getattr(self, 'cloud', None) and self.cloud.active:
             from ui.window.cloud_settings import open_cloud_action
-            return open_cloud_action(self, 'classlist')
+            return open_cloud_action(self, 'classlist', lesson=lesson)
         # 同一个编辑窗口同时只能存在一个：两个编辑器共用一个 model，
         # 后关的那个会把先改的内容覆盖掉
         if self.reuse_dialog('wn_classlist'):

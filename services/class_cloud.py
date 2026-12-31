@@ -3,11 +3,15 @@ import base64
 import json
 import sqlite3
 from datetime import date, datetime
-from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply, QSslCertificate
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+from services.backend_sync import MAX_RESPONSE_BYTES, school_certificate, send_request, valid_server
+from services.sync_apply import snapshot_to_changes
+from services.sync_import import build_import_payload as import_payload
+from services.sync_policy import can_edit
 
 KEY = 'open4class.cloud.v1'
 
@@ -19,26 +23,6 @@ def repository():
 
 def cloud_enabled():
     return bool(repository().get_kv(KEY, {}).get('binding'))
-
-
-def valid_server(url):
-    u = QUrl(url, QUrl.StrictMode)
-    return (u.isValid() and u.host() and not u.userInfo() and not u.hasQuery()
-            and not u.hasFragment() and not u.path().strip('/')
-            and (u.scheme() == 'https' or (u.scheme() == 'http' and
-                 u.host() in ('127.0.0.1', 'localhost', '::1'))))
-
-
-def school_certificate(pem):
-    """只接收控制面板导出的单份公开证书。"""
-    if (len(pem) > 32768 or not pem.strip().startswith(b'-----BEGIN CERTIFICATE-----')
-            or not pem.strip().endswith(b'-----END CERTIFICATE-----')
-            or pem.count(b'-----BEGIN') != 1):
-        raise ValueError('请选择控制面板导出的学校公开证书')
-    cert = QSslCertificate(pem)
-    if cert.isNull() or not cert.isSelfSigned() or cert.isBlacklisted():
-        raise ValueError('学校证书无效')
-    return cert
 
 
 def readable_accent(color):
@@ -58,27 +42,17 @@ def display_data(snapshot):
     from pandas import DataFrame
     from tools.PandasQModel import PandasQItemModel
 
-    def periods(rows, key, value, empty):
-        indexed = {row[key]: value(row) for row in rows}
-        if any(not 1 <= i <= 50 for i in indexed):
-            raise ValueError('节次超出范围')
-        return [indexed.get(i, empty) for i in range(1, max(indexed, default=0)+1)]
-
-    courses = periods(snapshot['classlist'], 'lesson_index', lambda r: r['course_name'], '')
-    times = periods(snapshot['lesson_times'], 'period_index',
-                    lambda r: (r['start_time'], r['end_time']), ('00:00', '00:00'))
-    duty = [(r['student_name'] + ' ' + r['job']).strip() for r in snapshot['onduty']]
-    messages = [SimpleNamespace(
-        id=m['id'], title=m['title'], body=m['body'], author=m['author'],
-        created_at=datetime.fromisoformat(m['created_at'].replace('Z', '+00:00')).astimezone()
-    ) for m in snapshot['messages']]
+    changes = snapshot_to_changes(snapshot)
+    courses, times = list(changes.classlist), list(changes.lesson_times)
+    duty = [(name + ' ' + job).strip() for name, job in changes.onduty]
     data = {
         'model_classlist_today': PandasQItemModel(data=DataFrame({'课程': courses})),
         'model_onduty_today': PandasQItemModel(data=DataFrame({'值日': duty})),
-        'messages': messages,
+        'messages': list(changes.messages),
     }
     info = snapshot['class']
     settings = dict(school_name=info['school'], class_full_name=info['name'],
+                    countdowns_enabled=snapshot['settings'].get('countdowns_enabled', True),
                     countdowns=snapshot['settings'].get('countdowns', []))
     return data, courses, times, settings
 
@@ -108,7 +82,12 @@ class Cloud(QObject):
         self.settings = None
         if self.active:
             self.status = '正在连接' if self.state['binding'].get('deviceToken') else '设备已撤销，请重新配对'
-            self.apply_cached()
+            try:
+                self.apply_cached()
+            except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError):
+                # 缓存不兼容时保留配对，等待下次拉取。
+                self.state.pop('snapshot', None)
+                self.apply_cached()
             if self.state['binding'].get('deviceToken'):
                 self.start()
 
@@ -146,32 +125,25 @@ class Cloud(QObject):
         self.changed.emit()
 
     def request(self, server, route, body, done, *, token=None, user=False, ca=None):
-        if not valid_server(server):
-            done(0, {})
-            return
-        req = QNetworkRequest(QUrl(server + '/api/' + route))
         binding = self.state.get('binding', {})
         if ca is None and binding.get('server') == server:
             ca = binding.get('ca')
-        if ca:
-            try:
-                if req.url().scheme() != 'https':
-                    raise ValueError()
-                config = req.sslConfiguration()
-                config.setCaCertificates([school_certificate(ca.encode('ascii'))])
-                req.setSslConfiguration(config)
-            except (ValueError, AttributeError):
-                done(0, {'message': '请检查学校证书和 HTTPS 地址。'})
-                return
-        req.setTransferTimeout(10000)
-        req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.ManualRedirectPolicy)
-        if token:
-            req.setRawHeader(b'Authorization' if user else b'X-Open4Class-Device', token.encode())
-        if body is None:
-            reply = self.net.get(req)
-        else:
-            req.setRawHeader(b'Content-Type', b'application/json')
-            reply = self.net.post(req, json.dumps(body, ensure_ascii=False).encode())
+        try:
+            reply = send_request(self.net, server, route, body, token=token, user=user, ca=ca)
+        except ValueError as exc:
+            done(0, {'message': str(exc)})
+            return
+        # 限制实际解压后的字节数，分块传输也生效。
+        payload = bytearray()
+        reply.setReadBufferSize(65536)
+
+        def collect():
+            if len(payload) <= MAX_RESPONSE_BYTES:
+                payload.extend(bytes(reply.read(MAX_RESPONSE_BYTES + 1 - len(payload))))
+            if len(payload) > MAX_RESPONSE_BYTES and reply.isRunning():
+                reply.abort()
+
+        reply.readyRead.connect(collect)
         generation = self.generation
 
         def finish():
@@ -179,8 +151,16 @@ class Cloud(QObject):
             if generation != self.generation:
                 return
             status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+            if reply.isOpen():
+                collect()
+            if len(payload) > MAX_RESPONSE_BYTES:
+                done(0, {'message': '服务器响应过大，请检查班级数据。'})
+                return
+            if status and 300 <= status < 400:
+                done(0, {'message': '服务器要求跳转，请直接填写最终服务器地址。'})
+                return
             try:
-                obj = json.loads(bytes(reply.readAll()))
+                obj = json.loads(payload)
                 if not isinstance(obj, dict):
                     raise ValueError()
             except (TypeError, ValueError):
@@ -284,17 +264,19 @@ class Cloud(QObject):
             if (status != 200 or obj['class']['id'] != self.state['binding']['classId']
                     or obj['date'] != date.today().isoformat()):
                 raise ValueError()
-            brand = obj.get('brand') or {}
+            brand = dict(obj.get('brand') or {})
             old = previous.get('brand') or {}
             if brand.get('version') == old.get('version') and 'logo' not in brand:
                 brand['logo'] = old.get('logo', '')
+            obj = dict(obj, brand=brand)
             version = (obj['date'], obj['revision'], brand.get('version'))
-            updated = (not self.snapshot or version !=
-                       (previous.get('date'), previous.get('revision'), old.get('version'))
-                       or obj.get('policy') != previous.get('policy')
-                       or obj['onduty'] != previous.get('onduty')
-                       or obj.get('invalidDuty') != previous.get('invalidDuty'))
+            # 生成时间每次轮询都会变，只比较影响展示与授权的内容。
+            fields = ('date', 'revision', 'brand', 'class', 'classlist', 'lesson_times',
+                      'onduty', 'invalidDuty', 'messages', 'settings', 'policy')
+            updated = not self.snapshot or any(obj.get(k) != previous.get(k) for k in fields)
             stamp = datetime.now().isoformat(timespec='seconds')
+            # 缓存提交前校验回执字段，避免坏通知替换上一份可用快照。
+            rows = [dict(id=m['id'], updated=m['updated_at']) for m in obj['messages'][:12]]
             if updated:
                 prepared = display_data(obj)
                 if brand.get('logo'):
@@ -308,17 +290,16 @@ class Cloud(QObject):
                 self.apply_cached(prepared)
             self.report('在线')
             if obj['messages'] and version != self.ack:
-                rows = [dict(id=m['id'], updated=m['updated_at']) for m in obj['messages'][:12]]
                 def received(code, result):
                     if code == 200:
                         self.ack = version
                 self.device('received', dict(revision=obj['revision'], messages=rows), received)
-        except (KeyError, ValueError, TypeError, IndexError, AttributeError, sqlite3.Error):
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError, sqlite3.Error):
             self.online = False
             self.report('离线 · 显示今日缓存' if self.snapshot else '离线 · 等待今日数据')
 
     def can(self, key):
-        return bool(self.online and self.snapshot and self.snapshot.get('policy', {}).get(key))
+        return bool(self.online and self.snapshot and can_edit(self.snapshot.get('policy'), key))
 
     def load_lesson_times(self):
         return {}
@@ -328,23 +309,3 @@ class Cloud(QObject):
 
     def load_classlist_for_date(self, day):
         return self.courses if self.snapshot and self.snapshot['date'] == day.isoformat() else []
-
-
-def import_payload(repo, cfg):
-    """只导出班务信息，保留教师端班级名称及管理员配置。"""
-    from config import visible_countdowns
-    return dict(
-        students=repo.list_students(), courses=repo.list_courses(),
-        settings=dict(countdowns=[dict(label=c['label'], date=c['date'])
-                                  for c in visible_countdowns(cfg)]),
-        classlist_template=[dict(weekday=w, lesson_index=i, course_name=name)
-                            for (w, i), name in repo.get_classlist_template().items()],
-        classlist_overrides=repo.list_classlist_overrides(),
-        lesson_times=[dict(weekday=w, period_index=i, start_time=start, end_time=end)
-                      for w, slots in repo.list_lesson_times().items()
-                      for i, (start, end) in enumerate(slots, 1)],
-        lesson_time_overrides=repo.list_time_overrides(),
-        onduty=[dict(date=e.date.isoformat(), slot_index=e.slot+1, student_name=e.student, job=e.job)
-                for e in repo.list_onduty()],
-        messages=[dict(title=m.title, body=m.body, author=m.author)
-                  for m in reversed(repo.list_messages())])
