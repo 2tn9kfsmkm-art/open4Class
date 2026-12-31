@@ -74,9 +74,8 @@ class ReminderEngine(QObject):
         if reminders is None:                       # 第一次运行：放三条模板（停用）
             reminders = default_reminders()
             self._save_cfg({'reminders': reminders})
-        self._reminders = [r for r in normalize_all(reminders) if r.get('enabled')]
         self._all_reminders = normalize_all(reminders)
-        self._paused = bool(cfg.get('reminders_paused'))
+        self._set_sources(cfg)
         self._load_state(cfg)
         self._rebuild(self._now())
         self._last = self._now()
@@ -108,6 +107,24 @@ class ReminderEngine(QObject):
         }})
 
     # ---------- 候选点 ----------
+    def _set_sources(self, cfg):
+        self._paused = bool(cfg.get('reminders_paused'))
+        self._reminders = [] if self._paused else [r for r in self._all_reminders if r.get('enabled')]
+        snapshot = getattr(self._store, 'snapshot', None)
+        if not snapshot:
+            return
+        remote = snapshot.get('settings') or {}
+        if remote.get('reminders_paused'):
+            return
+        for item in normalize_all(remote.get('reminders') or []):
+            if not item.get('enabled'):
+                continue
+            item = dict(item, id=f"cloud:{snapshot['class']['id']}:{item['id']}", cloud=True)
+            if item.get('sound') is None:
+                item['sound'] = bool(remote.get('reminder_sound'))
+            self._reminders.append(item)
+            self._paused = False
+
     def set_schedule_store(self, store):
         self._store = store
         self.reload()
@@ -187,7 +204,8 @@ class ReminderEngine(QObject):
                     hits.append({'reminder': reminder, 'key': key, 'at': moment})
                     if self._is_once(reminder):
                         self._once_fired.add(reminder['id'])
-                        self._once_disarm.append(reminder['id'])
+                        if not reminder.get('cloud'):
+                            self._once_disarm.append(reminder['id'])
 
         self._last = now
         if hits:
@@ -227,8 +245,7 @@ class ReminderEngine(QObject):
             # 只重建候选点，不调 reload()：reload 会把 _last 推到"现在"，
             # 可能吞掉同一时间窗口里其它该响的提醒
             self._all_reminders = normalize_all(kept)
-            self._reminders = [item for item in self._all_reminders
-                               if item.get('enabled')]
+            self._set_sources(cfg)
             self._rebuild(self._now())
             return True
         except Exception as e:                      # noqa: BLE001

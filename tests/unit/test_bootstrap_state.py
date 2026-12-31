@@ -154,7 +154,8 @@ class TestSaveAll:
     def test_writes_settings(self, root):
         self.save(root)
         cfg = read_json(root / "data/settings.json")
-        assert cfg["class_short_name"] == "高三八班"
+        assert cfg["class_full_name"] == "高三（8）班"
+        assert "class_short_name" not in cfg
         assert cfg["onduty_jobs"] == ["扫", "擦"]
 
     def test_preserves_existing_countdowns(self, root):

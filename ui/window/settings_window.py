@@ -926,6 +926,9 @@ class CourseEditorWidget(SettingsWidgetBase):
         })
         if new_courses:
             preview = '、'.join(new_courses[:10]) + ('…' if len(new_courses) > 10 else '')
+            if getattr(self, 'cloud_store', None) and not self.course_list.isEnabled():
+                QMessageBox.warning(self, '导入失败', f'请先让班主任在课程管理中添加：{preview}')
+                return
             ans = QMessageBox.question(
                 self, '发现新课程',
                 f'课表中出现课程单没有的课程：\n{preview}\n\n是否加入课程单？',
@@ -935,6 +938,10 @@ class CourseEditorWidget(SettingsWidgetBase):
                     self.course_list.addItem(c)
 
         # 应用
+        if len(self.WEEKDAYS) == 7:
+            # 导入五天课表时保留已有周末安排。
+            for day in self.WEEKDAYS[5:]:
+                normalized[day] = self.model._df[day].reindex(normalized.index)
         self.model = PandasQItemModel(data=normalized)
         self.table_view.setModel(self.model)
         self._apply_touch_view()
@@ -988,6 +995,7 @@ class CourseEditorWidget(SettingsWidgetBase):
 
     # ---------- 加载 / 保存 ----------
     def _load(self):
+        self.WEEKDAYS = type(self).WEEKDAYS + (['周六', '周日'] if getattr(self, 'cloud_store', None) else [])
         self.course_list.clear()
         store = getattr(self, 'cloud_store', None) or shared_store()
         try:
@@ -1134,11 +1142,9 @@ class GeneralWidget(SettingsWidgetBase):
 
         layout = section('班级信息')
         self.identity_section = layout.parentWidget()
-        self.short_le = QLineEdit()
         self.full_le = QLineEdit()
         self.school_le = QLineEdit()
-        layout.addRow('班级短名：', self.short_le)
-        layout.addRow('班级全名：', self.full_le)
+        layout.addRow('班级名：', self.full_le)
         layout.addRow('学校名称：', self.school_le)
 
         # 主题色
@@ -1394,7 +1400,7 @@ class GeneralWidget(SettingsWidgetBase):
 
         log('wipe', 'clicked')
         cfg = load_user_settings()
-        short_name = cfg.get('class_short_name', '')
+        class_name = cfg.get('class_full_name', '')
 
         # 第 1 重：说清楚删什么、留什么
         ans = QMessageBox.question(
@@ -1411,14 +1417,14 @@ class GeneralWidget(SettingsWidgetBase):
         if ans != QMessageBox.Yes:
             return
 
-        # 第 2 重：手打班级短名
+        # 第 2 重：手打班级名
         text, ok = QInputDialog.getText(
             self, '确认删除',
-            f'请输入当前班级短名以确认：\n（{short_name}）')
+            f'请输入当前班级名以确认：\n（{class_name}）')
         if not ok:
             return
-        if text.strip() != short_name:
-            QMessageBox.warning(self, '已取消', '输入的班级短名不匹配，未做任何改动。')
+        if text.strip() != class_name:
+            QMessageBox.warning(self, '已取消', '输入的班级名不匹配，未做任何改动。')
             return
 
         # 第 3 重：最终确认
@@ -1515,7 +1521,6 @@ class GeneralWidget(SettingsWidgetBase):
     def load_identity(self, cloud):
         self.identity_cloud = cloud
         cfg = cloud.settings if cloud else load_user_settings()
-        self.short_le.setText(cfg.get('class_short_name', cfg['class_full_name']))
         self.full_le.setText(cfg['class_full_name'])
         self.school_le.setText(cfg['school_name'])
         self._theme_pending = None
@@ -1539,8 +1544,11 @@ class GeneralWidget(SettingsWidgetBase):
         # read-modify-write，避免覆盖其它 Tab 的字段（countdowns / onduty_* 等）
         cfg = load_user_settings()
         if not self.identity_cloud:
-            cfg['class_short_name'] = self.short_le.text().strip()
-            cfg['class_full_name'] = self.full_le.text().strip()
+            name = self.full_le.text().strip()
+            if not name:
+                QMessageBox.warning(self, '保存失败', '请填写班级名')
+                return
+            cfg['class_full_name'] = name
             cfg['school_name'] = self.school_le.text().strip()
         cfg['auto_check_update'] = self.auto_update_cb.isChecked()
         cfg['startup_display'] = self.startup_display.currentData()
@@ -1735,10 +1743,11 @@ class ScheduleWidget(SettingsWidgetBase):
     def _load(self):
         try:
             store = getattr(self, 'cloud_store', None) or shared_store()
+            self.editor.set_weekends(bool(getattr(self, 'cloud_store', None)))
             times = store.load_lesson_times()
             # 节数跟课程表对齐
             if getattr(self, 'cloud_store', None):
-                times = {d: times.get(d) or [('00:00', '00:00')] for d in range(1, 6)}
+                times = {d: times.get(d) or [('00:00', '00:00')] for d in range(1, 8)}
                 rows = 0
             else:
                 rows = len(store.load_classlist())
@@ -2122,8 +2131,9 @@ class SettingsDialog(QDialog):
         cloud = self.cloud
         active = cloud.active
         self._nav_items['值日生生成'].setHidden(active)
-        identity = (active, cloud.generation, cloud.settings.get('class_full_name'),
-                    cloud.settings.get('school_name'), cloud.settings.get('theme_color'), cloud.logo.cacheKey())
+        cfg = cloud.settings or {}
+        identity = (active, cloud.generation, cfg.get('class_full_name'),
+                    cfg.get('school_name'), cfg.get('theme_color'), cloud.logo.cacheKey())
         if identity != getattr(self, '_identity', None):
             self._identity = identity
             clean = self._signature(self.general_widget) == self._snapshots.get('通用')
@@ -2136,7 +2146,7 @@ class SettingsDialog(QDialog):
             page = self._tab_widgets()[name]
             allowed = tuple(cloud.can(k) for k in keys) if active else ()
             previous = getattr(page, '_scope', None)
-            scope = (cloud.generation, allowed)
+            scope = (cloud.generation, allowed, (cloud.snapshot or {}).get('date'))
             if previous == scope:
                 continue
             page._scope = scope
@@ -2164,26 +2174,33 @@ class SettingsDialog(QDialog):
             return False
         from services.cloud_store import CloudStore
         page = self._tab_widgets()[name]
-        if getattr(page, 'cloud_store', None) and not force:
-            return True
+        current = getattr(page, 'cloud_store', None)
+        if current and not force:
+            latest = (self.cloud.snapshot or {}).get('revision', 0)
+            if current.revision >= latest or self._signature(page) != self._snapshots[name]:
+                return True
         if not self.cloud.snapshot or self._nav_items[name].isHidden():
             self.navigation.setCurrentItem(self._nav_items['班级同步'])
             return True
         try:
-            page.cloud_store = CloudStore(self.cloud)
+            store = CloudStore(self.cloud)
             if name == '名单':
-                page.cloud_store.read('students')
+                store.read('students')
             elif name == '课程':
-                for key in ('courses', 'weekly_classlist'):
-                    if self.cloud.can('edit_' + key):
-                        page.cloud_store.read(key)
+                store.names('courses')
+                if self.cloud.can('edit_weekly_classlist'):
+                    store.read('weekly_classlist')
             elif name == '作息':
-                page.cloud_store.read('weekly_lesson_times')
-            page.reset()
+                store.read('weekly_lesson_times')
+            if self._nav_items[name].isHidden() or store.generation != self.cloud.generation:
+                return True
+            page.cloud_store = store
+            if page.reset() is False:
+                raise ValueError('读取设置失败，请同步后重试。')
             self._refresh_snapshot(name)
         except ValueError as error:
-            page.cloud_store = None
-            self.navigation.setCurrentItem(self._nav_items['班级同步'])
+            if not current:
+                self.navigation.setCurrentItem(self._nav_items['班级同步'])
             QMessageBox.warning(self, '读取失败', str(error))
         return True
 
@@ -2191,11 +2208,21 @@ class SettingsDialog(QDialog):
         if self.cloud and self.cloud.active and name in self._cloud_tabs:
             if not getattr(page, 'cloud_store', None) or self._nav_items[name].isHidden():
                 return False
+            store = page.cloud_store
+            before = store.revision
             try:
                 page.save()
             except ValueError as error:
                 QMessageBox.warning(self, '保存失败', str(error))
                 return False
+            # 各设置页写入互不重叠的字段。仅衔接本窗口自己成功写入的版本，
+            # 不采用轮询得到的新版本覆盖尚未保存的草稿。
+            if store.revision != before:
+                for other in self._tab_widgets().values():
+                    peer = getattr(other, 'cloud_store', None)
+                    if (peer and peer.generation == store.generation and peer.day == store.day
+                            and peer.revision == before):
+                        peer.revision = store.revision
         else:
             page.save()
         return True
@@ -2384,7 +2411,7 @@ class SettingsDialog(QDialog):
         # 默认节次的条数由编辑器创建时的行数决定。
         default_count = getattr(editor, '_default_rows', len(data.get(1) or ()))
         days = []
-        for weekday in range(1, 6):
+        for weekday in range(1, editor.day_cb.count()+1):
             rows = data.get(weekday)
             if rows is None:
                 rows = data.get(str(weekday), ())

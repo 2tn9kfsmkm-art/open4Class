@@ -112,7 +112,7 @@ def test_cancel_input_dialog_aborts(widget, monkeypatch):
 def test_declines_at_final_confirmation(widget, monkeypatch):
     """第一重同意、名字正确，但最后一重选 No —— 必须什么都不删。"""
     box, dialog, app, calls = patch_env(
-        monkeypatch, answers=[1, 0], name_text=_short_name())
+        monkeypatch, answers=[1, 0], name_text=_class_name())
     widget._on_wipe_all()
     assert calls['reset'] == 0
     assert app.quit_called is False
@@ -120,7 +120,7 @@ def test_declines_at_final_confirmation(widget, monkeypatch):
 
 def test_full_confirmation_wipes_and_quits(widget, monkeypatch):
     box, dialog, app, calls = patch_env(
-        monkeypatch, answers=[1, 1], name_text=_short_name())
+        monkeypatch, answers=[1, 1], name_text=_class_name())
     widget._on_wipe_all()
     assert calls['backup'] == 1
     assert calls['reset'] == 1
@@ -129,6 +129,6 @@ def test_full_confirmation_wipes_and_quits(widget, monkeypatch):
     assert app.quit_called is True
 
 
-def _short_name():
+def _class_name():
     from config import load_user_settings
-    return load_user_settings().get('class_short_name', '')
+    return load_user_settings().get('class_full_name', '')

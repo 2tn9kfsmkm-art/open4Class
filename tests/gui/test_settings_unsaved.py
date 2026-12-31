@@ -23,7 +23,7 @@ def forget_edits(dlg):
 
 
 def test_footer_tracks_page_changes(dialog, qtbot):
-    dialog.general_widget.short_le.setText('新班名')
+    dialog.general_widget.full_le.setText('新班名')
     item = dialog._nav_items['通用']
     icons = [entry.icon() for entry in dialog._nav_items.values()]
     assert all(not icon.isNull() for icon in icons)
@@ -132,7 +132,7 @@ class TestDirtyDetection:
         assert dialog.dirty_tabs() == []
 
     def test_editing_general_marks_pending(self, dialog):
-        dialog.general_widget.short_le.setText('临时改的名字')
+        dialog.general_widget.full_le.setText('临时改的名字')
         assert '通用' in dialog.dirty_tabs()
         forget_edits(dialog)
 
@@ -142,22 +142,22 @@ class TestDirtyDetection:
         forget_edits(dialog)
 
     def test_reverting_text_clears_pending(self, dialog):
-        original = dialog.general_widget.short_le.text()
-        dialog.general_widget.short_le.setText('临时改的名字')
+        original = dialog.general_widget.full_le.text()
+        dialog.general_widget.full_le.setText('临时改的名字')
         assert '通用' in dialog.dirty_tabs()
-        dialog.general_widget.short_le.setText(original)
+        dialog.general_widget.full_le.setText(original)
         assert dialog.dirty_tabs() == []
 
     def test_refresh_snapshot_forgets_edits(self, dialog):
         """模拟点「重置」：界面被拉回库里状态，就不该再算未保存。"""
-        dialog.general_widget.short_le.setText('临时改的名字')
+        dialog.general_widget.full_le.setText('临时改的名字')
         dialog._refresh_snapshot('通用')
         assert dialog.dirty_tabs() == []
 
 
 class TestClosePrompt:
     def _dirty_general(self, dialog):
-        dialog.general_widget.short_le.setText('临时改的名字')
+        dialog.general_widget.full_le.setText('临时改的名字')
 
     def test_cancel_keeps_dialog_open(self, dialog, monkeypatch):
         self._dirty_general(dialog)
@@ -180,12 +180,12 @@ class TestClosePrompt:
     def test_save_then_close(self, dialog, monkeypatch):
         self._dirty_general(dialog)
         widget = dialog.general_widget
-        original = widget.short_le.text()
+        original = widget.full_le.text()
         calls = []
 
         def fake_save():
             calls.append(1)
-            widget.short_le.setText(original)        # "存好了"
+            widget.full_le.setText(original)        # "存好了"
             widget.changed.emit()
 
         monkeypatch.setattr(widget, 'save', fake_save)

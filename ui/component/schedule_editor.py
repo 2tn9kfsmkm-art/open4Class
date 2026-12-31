@@ -94,12 +94,13 @@ class ScheduleEditor(QWidget):
     def _on_day_changed(self, index):
         self._save_current()
         self._current = index + 1
+        self.copy_btn.setText('把本日复制到其余四天' if self._current <= 5 else '复制到周末另一天')
         self._render()
 
     def _copy_all(self):
         self._save_current()
         rows = list(self._days[self._current])
-        for d in range(1, 6):
+        for d in (range(1, 6) if self._current <= 5 else (6, 7)):
             if d != self._current:
                 self._days[d] = list(rows)
 
@@ -129,12 +130,23 @@ class ScheduleEditor(QWidget):
             self._days[d] = rows
         self._render()
 
+    def set_weekends(self, enabled):
+        days = [*CLASS_WEEKDAYS, '周六', '周日'] if enabled else CLASS_WEEKDAYS
+        if self.day_cb.count() == len(days):
+            return
+        self.day_cb.blockSignals(True)
+        self.day_cb.clear()
+        self.day_cb.addItems(days)
+        self._current = 1
+        self.day_cb.blockSignals(False)
+        self.copy_btn.setText('把本日复制到其余四天')
+
     def set_times(self, mapping: dict, *, replace=False) -> None:
         if not mapping and not replace:
             return
-        days = {d: [] for d in range(1, 6)} if replace else self._days.copy()
+        days = {d: [] for d in range(1, self.day_cb.count()+1)} if replace else self._days.copy()
         mapping = mapping or {}
-        for weekday in range(1, 6):
+        for weekday in days:
             slots = mapping.get(weekday) or mapping.get(str(weekday))
             if not slots:
                 continue

@@ -50,6 +50,10 @@ class MessageManager(QDialog):
         self.list.setObjectName('auxNavigation')
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lv.addWidget(self.list, 1)
+        if store and len(store.messages) >= 200 and store.cloud.online:
+            self.older = QPushButton('加载更早的消息')
+            self.older.clicked.connect(self._load_older)
+            lv.addWidget(self.older)
         self.new_btn = QPushButton('＋ 新建')
         self.del_btn = QPushButton('删除')
         self.del_btn.setProperty('danger', True)
@@ -104,6 +108,7 @@ class MessageManager(QDialog):
         root.addWidget(right, 1)
 
         if store is not None:
+            self.author_edit.setReadOnly(True)
             self.date_edit.setEnabled(False)
             self.time_edit.setEnabled(False)
             if not store.cloud.can('edit_messages'):
@@ -117,6 +122,17 @@ class MessageManager(QDialog):
             self.new_message()
 
     # ------------------------------------------------------------------
+    def _load_older(self):
+        try:
+            more = self.store.load_older_messages()
+        except ValueError as error:
+            QMessageBox.warning(self, '读取失败', str(error))
+            return
+        position = self.list.verticalScrollBar().value()
+        self._reload(self._current_id)
+        self.list.verticalScrollBar().setValue(position)
+        self.older.setVisible(more)
+
     def _check_binding(self):
         if self.store.generation != self.store.cloud.generation or not self.store.cloud.snapshot:
             self.reject()
@@ -178,6 +194,9 @@ class MessageManager(QDialog):
         self._current_id = None
         self.title_edit.clear()
         self.author_edit.clear()
+        if hasattr(self.store, 'cloud'):
+            self.author_edit.setReadOnly(True)
+            self.author_edit.setText('教室端')
         self.body_edit.clear()
         now = QDateTime.currentDateTime()
         self.date_edit.setDate(now.date())

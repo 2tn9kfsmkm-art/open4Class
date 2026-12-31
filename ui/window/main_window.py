@@ -145,7 +145,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
 
         
         cfg = load_user_settings()
-        self.setWindowTitle(f'{cfg["class_short_name"]}  班级管理系统')
+        self.setWindowTitle(f'{cfg["class_full_name"]}  班级管理系统')
         self.title_l.setText(f'{cfg["school_name"]} {cfg["class_full_name"]}')
 
         # 样式
@@ -261,6 +261,10 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
     # ---------- 班级同步 ----------
     def _apply_cloud(self):
         cloud = self.cloud
+        if getattr(self, '_rollcall_generation', None) != cloud.generation:
+            self._rollcall_generation = cloud.generation
+            if getattr(self, 'wn_random', None) is not None:
+                self.wn_random.close()
         self.display_settings = cloud.settings
         self.school_logo = cloud.logo if cloud.active else None
         self.reminder_engine.set_schedule_store(cloud if cloud.active else None)
@@ -914,8 +918,7 @@ class Main(wn_Main, SingleDialogMixin, QMainWindow):
         cfg = dict(load_user_settings())
         if getattr(self, 'display_settings', None):
             cfg.update(self.display_settings)
-            cfg['class_short_name'] = cfg['class_full_name']
-        self.setWindowTitle(f'{cfg["class_short_name"]}  班级管理系统')
+        self.setWindowTitle(f'{cfg["class_full_name"]}  班级管理系统')
         self.title_l.setText(f'{cfg["school_name"]} {cfg["class_full_name"]}')
 
     def _reload_stu(self):

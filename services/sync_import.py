@@ -3,11 +3,12 @@
 
 def build_import_payload(repo, cfg):
     """只导出班务信息，保留教师端班级名称及管理员配置。"""
-    from config import visible_countdowns
+    from datetime import timezone
+    keys = ('countdowns_enabled', 'countdowns', 'onduty_jobs', 'onduty_daily_template',
+            'reminders', 'reminder_sound', 'reminders_paused')
     return dict(
         students=repo.list_students(), courses=repo.list_courses(),
-        settings=dict(countdowns=[dict(label=c['label'], date=c['date'])
-                                  for c in visible_countdowns(cfg)]),
+        settings={key: cfg[key] for key in keys if key in cfg},
         classlist_template=[dict(weekday=w, lesson_index=i, course_name=name)
                             for (w, i), name in repo.get_classlist_template().items()],
         classlist_overrides=repo.list_classlist_overrides(),
@@ -17,5 +18,6 @@ def build_import_payload(repo, cfg):
         lesson_time_overrides=repo.list_time_overrides(),
         onduty=[dict(date=e.date.isoformat(), slot_index=e.slot+1, student_name=e.student, job=e.job)
                 for e in repo.list_onduty()],
-        messages=[dict(title=m.title, body=m.body, author=m.author)
+        messages=[dict(title=m.title, body=m.body, author=m.author,
+                       created_at=m.created_at.astimezone(timezone.utc).isoformat(timespec='milliseconds'))
                   for m in reversed(repo.list_messages())])

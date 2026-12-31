@@ -88,6 +88,16 @@ def _schedule_cards(v2):
 
 
 class TestEditors:
+    def test_empty_panels_allow_first_entry(self, v2, qtbot):
+        for key in ('model_classlist_today', 'model_onduty_today'):
+            v2.main.data[key] = PandasQItemModel(data=DataFrame({'今天': []}))
+        v2.refresh()
+        assert not _schedule_cards(v2)
+        assert not v2._duty_box.count()
+        qtbot.mouseDClick(v2._schedule_scroll.widget(), Qt.LeftButton)
+        qtbot.mouseDClick(v2._duty_scroll.widget(), Qt.LeftButton)
+        assert v2.main.opened[-2:] == [('classlist', None), ('onduty', None)]
+
     def test_schedule_double_click_opens_with_index(self, v2):
         card = _schedule_cards(v2)[0]
         assert card is not None
@@ -540,6 +550,20 @@ def test_fullscreen_controls_and_restore(display_window, qtbot):
     button = next(b for b in win._start_menu.buttons if b.text() == '退出全屏')
     button.click()
     assert win.isMaximized()
+
+
+def test_fullscreen_remeasures_after_return(display_window, qtbot):
+    win, _ = display_window
+    win.showFullScreen()
+    qtbot.waitExposed(win)
+    for _ in range(3):
+        win.showMinimized()
+        win._restore_from_mini()
+        # 模拟系统恢复时留下旧的像素尺寸，中央区域没有再次触发 Resize。
+        win._v2.resize(3840, 2160)
+        qtbot.waitUntil(lambda: win._v2.geometry() == win.centralWidget().rect())
+        assert win.isFullScreen() and not win.isMinimized()
+        assert win._v2._responsive_key[:2] == (win.centralWidget().width(), win.centralWidget().height())
 
 
 def test_display_preferences_and_normal_restore(display_window, qtbot):

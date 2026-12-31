@@ -292,27 +292,38 @@ def today_dialog(cloud, key, lesson=None):
         can_courses = cloud.can('edit_today_classlist')
         can_times = cloud.can('edit_today_lesson_times')
         original = slots(store.read('today')) if can_times else times
-        count = max(1, len(courses), len(times))
-        side = TempScheduleEditor(rows=count)
+        count = max(1, len(courses), len(times), len(original))
+        side = TempScheduleEditor(rows=count, sparse=True)
         side.set_original(original)
         side.set_times(times)
-        initial = side._values()
+        initial_times = period_rows(times)
+        weekly_times = period_rows(original)
         side.setEnabled(can_times)
 
+        def occupied(values):
+            return {i: v for i, v in enumerate(values, 1) if v}
+
         def save(frame):
-            values = frame.iloc[:, 0].fillna('').tolist()
-            payload = dict(date=day)
-            changed = side._values() != initial
-            if can_times and changed:
-                time_data = dict(rows=period_rows(side._values()), reset=side._values() == original)
-                if not can_courses:
-                    store.request('today/lesson-times', dict(time_data, date=day))
-                    return
-                payload['times'] = time_data
-            if can_courses:
-                payload['rows'] = [dict(lesson_index=i, course_name=str(v).strip())
-                                   for i, v in enumerate(values, 1)]
+            # 只改作息时不能写入临时课表，否则之后的周课表更新会被遮住。
+            values = [str(v).strip() for v in frame.iloc[:, 0].fillna('')]
+            changed = can_courses and occupied(values) != occupied(courses)
+            time_data = None
+            if can_times:
+                rows = period_rows(side.collect())
+                reset = rows == weekly_times
+                if rows != initial_times or (reset and side.reset_requested and
+                                              store.snapshot.get('time_source') == 'override'):
+                    if not rows and not reset:
+                        raise ValueError('临时作息不能为空，如需恢复请点击「恢复原作息」。')
+                    time_data = dict(rows=rows, reset=reset)
+            if changed:
+                payload = dict(date=day, rows=[dict(lesson_index=i, course_name=v)
+                                                for i, v in enumerate(values, 1)])
+                if time_data is not None:
+                    payload['times'] = time_data
                 store.request('today/classlist', payload)
+            elif time_data is not None:
+                store.request('today/lesson-times', dict(time_data, date=day))
 
         selected = [(lesson.row(), 0)] if lesson is not None and lesson.isValid() else []
         frame = DataFrame({'今天': courses + [''] * (count-len(courses))})
@@ -338,13 +349,10 @@ def open_cloud_action(main, key, mid=None, lesson=None):
 
     cloud = main.cloud
     if key == 'random':
-        if not cloud.online:
-            return
         if main.reuse_dialog('wn_random'):
             main.wn_random.retry()
             return
-        dialog = main.track_dialog('wn_random', wn_random(pick=lambda: CloudStore(cloud).request(
-            'random-pick', {}).get('name')))
+        dialog = main.track_dialog('wn_random', wn_random(pick=cloud.pick_student))
         dialog.show()
         dialog.raise_()
         return

@@ -29,7 +29,6 @@ def test_full_walk_writes_all_data(tmp_dir):
     info = wizard.pages[1]
     info.school_le.setText("测试中学")
     info.full_le.setText("高三（1）班")
-    info.short_le.setText("高三一班")
     wizard._on_next()
 
     # ③ 名单
@@ -108,7 +107,10 @@ def test_class_info_requires_fields(tmp_dir):
     page.school_le.setText("")
     assert page.validate() is not None
     page.school_le.setText("某中学")
-    page.short_le.setText("这是一个超过十个字的班级短名")
+    page.full_le.setText("这是一个超过十个字的班级名")
+    assert page.validate() is None
+    assert not hasattr(page, 'short_le')
+    page.full_le.setText("  ")
     assert page.validate() is not None
 
 
@@ -283,7 +285,6 @@ def test_cloud_preview_fills_every_page(tmp_dir, monkeypatch):
     info = wizard.pages[1]
     assert info.school_le.text() == '市西中学'
     assert info.full_le.text() == '高三（8）班'
-    assert info.short_le.text() == '高三八班'
     assert info.validate() is None
 
     assert wizard.pages[2].names() == ['张三', '李四', '王五', '赵六']

@@ -160,7 +160,6 @@ DEFAULT_LESSON_TIMES = [
 ]
 
 DEFAULT_USER_SETTINGS = {
-    'class_short_name': '高三八班',
     'class_full_name': '高三（8）班',
     'school_name': '市西中学',
     'onduty_jobs': ['扫', '擦', '排', '理'],
@@ -188,6 +187,19 @@ def visible_countdowns(cfg):
     return [item for item in cfg.get('countdowns') or [] if item.get('enabled', True)]
 
 
+def normalize_class_name(data: dict) -> dict:
+    """旧配置可能只有短名。先合并名称，再套默认值，避免默认班名覆盖真实班名。"""
+    result = dict(data)
+    legacy = result.pop('class_short_name', '')
+    if 'class_full_name' in result or legacy:
+        name = str(result.get('class_full_name') or '').strip() or str(legacy or '').strip()
+        if name:
+            result['class_full_name'] = name
+        else:
+            result.pop('class_full_name', None)
+    return result
+
+
 def load_user_settings() -> dict:
     if not os.path.exists(SETTINGS_JSON_PATH):
         with open(SETTINGS_JSON_PATH, 'w', encoding=ENCODING) as f:
@@ -200,11 +212,12 @@ def load_user_settings() -> dict:
         return copy.deepcopy(DEFAULT_USER_SETTINGS)
     merged = copy.deepcopy(DEFAULT_USER_SETTINGS)
     if isinstance(data, dict):
-        merged.update(data)
+        merged.update(normalize_class_name(data))
     return merged
 
 
 def save_user_settings(data: dict) -> None:
+    data = normalize_class_name(data)
     with open(SETTINGS_JSON_PATH, 'w', encoding=ENCODING) as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 

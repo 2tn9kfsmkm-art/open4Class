@@ -89,8 +89,10 @@ def fill_slots(slots, count: int) -> list[tuple[str, str]]:
 class TempScheduleEditor(QWidget):
     """「临时作息（仅今天）」面板。"""
 
-    def __init__(self, parent=None, rows: int = 8):
+    def __init__(self, parent=None, rows: int = 8, *, sparse=False):
         super().__init__(parent)
+        self._sparse = sparse
+        self.reset_requested = False
         self._original: list[tuple[str, str]] = []
         self._rows: list[tuple[ScheduleTimeEdit, ScheduleTimeEdit]] = []
         self._row_widgets: list[QWidget] = []
@@ -306,12 +308,19 @@ class TempScheduleEditor(QWidget):
 
     def set_row_count(self, count: int) -> None:
         """随课表行数增删：保留已有编辑值，新增行按上一节顺延。"""
-        self._apply_slots(fill_slots(self._values(), max(0, int(count))))
+        self._apply_slots(self._fit_rows(self._values(), max(0, int(count))))
+
+    def _fit_rows(self, slots, count):
+        # 云端允许只排课程、暂不排作息，空节不能自动变成有效时段。
+        if self._sparse:
+            return (list(slots or []) + [('00:00', '00:00')] * count)[:count]
+        return fill_slots(slots, count)
 
     def set_times(self, slots) -> None:
         """回填当天生效的作息；行数不变（不够的行用默认/顺延补上）。"""
-        if slots:
-            values = fill_slots(slots, self.row_count())
+        self.reset_requested = False
+        if slots or self._sparse:
+            values = self._fit_rows(slots, self.row_count())
         else:
             values = fill_slots(DEFAULT_LESSON_TIMES, self.row_count())
         self._apply_slots(values)
@@ -322,7 +331,8 @@ class TempScheduleEditor(QWidget):
 
     def reset(self) -> None:
         """恢复原作息（行数不变）。"""
-        self._apply_slots(fill_slots(self._original, self.row_count()))
+        self.reset_requested = True
+        self._apply_slots(self._fit_rows(self._original, self.row_count()))
 
     def collect(self) -> list[tuple[str, str]]:
         """面板上的 ``[(开始, 结束), ...]``。
@@ -334,7 +344,7 @@ class TempScheduleEditor(QWidget):
         for index, (start_edit, end_edit) in enumerate(self._rows, 1):
             start = _fmt(start_edit.time())
             end = _fmt(end_edit.time())
-            if start >= end:
+            if start >= end and not (self._sparse and start == end == '00:00'):
                 raise ValueError(
                     f'第 {index} 节结束时间必须晚于开始时间（{start}~{end}）')
             slots.append((start, end))
@@ -342,4 +352,4 @@ class TempScheduleEditor(QWidget):
 
     def matches_original(self) -> bool:
         """面板值是否等于原作息（相等时保存应删除当天覆盖）。"""
-        return self.collect() == fill_slots(self._original, self.row_count())
+        return self.collect() == self._fit_rows(self._original, self.row_count())

@@ -220,13 +220,11 @@ class ClassInfoPage(_Page):
 
         self.school_le = QLineEdit()
         self.full_le = QLineEdit()
-        self.short_le = QLineEdit()
-        for le in (self.school_le, self.full_le, self.short_le):
+        for le in (self.school_le, self.full_le):
             le.setFixedWidth(400)
 
         form.addRow('学校名称：', self.school_le)
-        form.addRow('班级全名：', self.full_le)
-        form.addRow('班级短名：', self.short_le)
+        form.addRow('班级名：', self.full_le)
 
         # 主题色（可在设置里再改）
         self._theme = load_user_settings().get('theme_color', '#9B0D14')
@@ -264,19 +262,13 @@ class ClassInfoPage(_Page):
         cfg = load_user_settings()
         self.school_le.setText(cfg.get('school_name', ''))
         self.full_le.setText(cfg.get('class_full_name', ''))
-        self.short_le.setText(cfg.get('class_short_name', ''))
         self._refresh_logo_preview()
 
     def validate(self):
         if not self.school_le.text().strip():
             return '请填写学校名称'
         if not self.full_le.text().strip():
-            return '请填写班级全名'
-        short = self.short_le.text().strip()
-        if not short:
-            return '请填写班级短名'
-        if len(short) > 10:
-            return '班级短名请控制在 10 个字以内'
+            return '请填写班级名'
         return None
 
     def _refresh_logo_preview(self):
@@ -315,7 +307,6 @@ class ClassInfoPage(_Page):
         return {'info': {
             'school_name': self.school_le.text().strip(),
             'class_full_name': self.class_full_name_now(),
-            'class_short_name': self.short_le.text().strip(),
         }, 'theme_color': self._theme, 'logo_path': self._logo_path}
 
     def class_full_name_now(self):
@@ -947,7 +938,6 @@ class SetupWizard(QDialog):
         if 'info' in keep:
             info.school_le.setText(str(cfg.get('school_name', '')))
             info.full_le.setText(str(cfg.get('class_full_name', '')))
-            info.short_le.setText(str(cfg.get('class_short_name', '')))
 
         store = shared_store()
         if 'roster' in keep:
@@ -985,8 +975,6 @@ class SetupWizard(QDialog):
             info_page.school_le.setText(info['school_name'])
         if info.get('class_full_name'):
             info_page.full_le.setText(info['class_full_name'])
-        if info.get('class_short_name'):
-            info_page.short_le.setText(info['class_short_name'])
 
         roster = self.pages[2]
         roster.text_edit.setPlainText('\n'.join(preview.names))

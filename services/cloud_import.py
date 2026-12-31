@@ -161,7 +161,9 @@ def _parse_info(raw) -> dict:
     if not isinstance(raw, dict):
         return {}
     result = {}
-    for key in ('school_name', 'class_full_name', 'class_short_name'):
+    from config import normalize_class_name
+    raw = normalize_class_name(raw)
+    for key in ('school_name', 'class_full_name'):
         text = str(raw.get(key) or '').strip()
         if text:
             result[key] = text

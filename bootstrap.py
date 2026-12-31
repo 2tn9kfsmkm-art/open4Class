@@ -18,7 +18,7 @@ from pandas import DataFrame, isna
 from config import (
     CLASS_WEEKDAYS,
     DATA_BASE,
-    DEFAULT_USER_SETTINGS,
+    DEFAULT_USER_SETTINGS, normalize_class_name,
     ENCODING,
 )
 
@@ -143,7 +143,7 @@ def save_all(info: dict, names, classlist, onduty=None,
     """把向导收集到的内容一次性落盘，并写入初始化标记。
 
     Args:
-        info: 含 school_name / class_full_name / class_short_name，
+        info: 含 school_name / class_full_name，
               可选 onduty_jobs / onduty_daily_template。
         names: 学生姓名序列（顺序即轮值顺序）。
         classlist: 5 列课表 DataFrame（列顺序会被规整为 周一~周五）。
@@ -193,8 +193,9 @@ def save_all(info: dict, names, classlist, onduty=None,
     settings = copy.deepcopy(DEFAULT_USER_SETTINGS)
     existing = _read_json(dirs['settings'], default={})
     if isinstance(existing, dict):
-        settings.update(existing)
-    for key in ('school_name', 'class_full_name', 'class_short_name',
+        settings.update(normalize_class_name(existing))
+    info = normalize_class_name(info)
+    for key in ('school_name', 'class_full_name',
                 'onduty_jobs', 'onduty_daily_template'):
         if info.get(key):
             settings[key] = info[key]

@@ -44,7 +44,7 @@ blob    = base64(salt[16] || iv[12] || AES-256-GCM(
 | 字段 | 内容 |
 |---|---|
 | `v` | 版本，当前 1 |
-| `info` | `school_name` / `class_full_name` / `class_short_name` |
+| `info` | `school_name` / `class_full_name`（旧版 `class_short_name` 仅在缺少班级名时读取） |
 | `names` | 学生名单（顺序即值日顺序） |
 | `classlist` | `{columns[5], rows[][5]}` 或纯 `rows` |
 | `lesson_times` | `{"1".."5": [["07:40","08:20"], …]}` |

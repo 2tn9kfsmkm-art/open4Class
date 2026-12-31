@@ -82,7 +82,7 @@ class CloudStore:
         if self.cloud.can(capability(key)):
             return [r['name'] for r in self.read(key) if not r.get('archived')]
         if key == 'students':
-            return [r['student_name'] for r in self.snapshot['onduty']]
+            return self.snapshot.get('rollcall', [r['student_name'] for r in self.snapshot['onduty']])
         if self.cloud.can('edit_today_classlist') or self.cloud.can('edit_weekly_classlist'):
             return [r['name'] for r in self.read('subjects')]
         return list(dict.fromkeys(x for x in self.cloud.courses if x))
@@ -95,17 +95,17 @@ class CloudStore:
         if not self.cloud.can('edit_weekly_classlist'):
             return DataFrame()
         cells = {(r['weekday'], r['lesson_index']): r['course_name']
-                 for r in self.read('weekly_classlist') if r['weekday'] <= 5}
-        return DataFrame([[cells.get((w, i), '') for w in range(1, 6)]
+                 for r in self.read('weekly_classlist')}
+        return DataFrame([[cells.get((w, i), '') for w in range(1, 8)]
                           for i in range(1, max((i for _, i in cells), default=0)+1)],
-                         columns=CLASS_WEEKDAYS)
+                         columns=[*CLASS_WEEKDAYS, '周六', '周日'])
 
     def load_lesson_times(self):
         rows = self.read('weekly_lesson_times')
-        return {d: slots([r for r in rows if r['weekday'] == d]) for d in range(1, 6)}
+        return {d: slots([r for r in rows if r['weekday'] == d]) for d in range(1, 8)}
 
     def save_times(self, mapping):
-        rows = [r for r in self.read('weekly_lesson_times') if r['weekday'] > 5]
+        rows = [r for r in self.read('weekly_lesson_times') if r['weekday'] not in mapping]
         for day, times in mapping.items():
             rows.extend(dict(row, weekday=day) for row in period_rows(times))
         self.request('weekly/lesson-times', dict(rows=rows))
@@ -125,7 +125,7 @@ class CloudStore:
         catalog = self.cloud.can('edit_courses')
         payload = {}
         if weekly:
-            rows = [r for r in self.read('weekly_classlist') if r['weekday'] > 5]
+            rows = [r for r in self.read('weekly_classlist') if r['weekday'] > len(frame.columns)]
             for day, column in enumerate(frame.columns, 1):
                 for i, value in enumerate(frame[column].fillna(''), 1):
                     if str(value).strip():
@@ -141,13 +141,21 @@ class CloudStore:
         if weekly:
             self.lists['weekly_classlist'] = rows
 
+    def load_older_messages(self):
+        from services.sync_apply import DisplayMessage, parse_pb_datetime
+        result = self.request('history?offset=' + str(len(self.messages)))
+        older = [DisplayMessage(m['id'], m['title'], m['body'], m['author'],
+                                parse_pb_datetime(m['created_at'])) for m in result['messages']]
+        self.messages.extend(older)
+        return result['more']
+
     def load_messages(self):
         return self.messages
 
     def save_message(self, mid, title, body, author, when):
         from services.sync_apply import DisplayMessage
         response = self.request('messages', dict(action='update' if mid else 'create',
-                                                id=mid, title=title, body=body, author=author))
+                                                id=mid, title=title, body=body))
         saved = response['result']['id']
         self.messages = [m for m in self.messages if m.id != saved]
         self.messages.insert(0, DisplayMessage(saved, title, body, author, when))

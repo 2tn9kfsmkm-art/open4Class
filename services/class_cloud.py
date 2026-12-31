@@ -51,7 +51,7 @@ def display_data(snapshot):
         'messages': list(changes.messages),
     }
     info = snapshot['class']
-    settings = dict(school_name=info['school'], class_full_name=info['name'],
+    settings = dict(school_name=info['school'], class_full_name=info['name'] or info.get('short_name', ''),
                     countdowns_enabled=snapshot['settings'].get('countdowns_enabled', True),
                     countdowns=snapshot['settings'].get('countdowns', []))
     return data, courses, times, settings
@@ -242,7 +242,7 @@ class Cloud(QObject):
                 self.data, self.courses, self.times, self.settings = prepared or display_data(obj)
                 self.snapshot = obj
             else:
-                self.settings.update(class_full_name=obj['class']['name'], school_name=obj['class']['school'])
+                self.settings.update(class_full_name=obj['class']['name'] or obj['class'].get('short_name', ''), school_name=obj['class']['school'])
             brand = obj.get('brand') or {}
             self.settings['theme_color'] = readable_accent(brand.get('color', '#215795'))
             if brand.get('logo'):
@@ -251,11 +251,30 @@ class Cloud(QObject):
             self.data = display_data(empty)[0]
         self.changed.emit()
 
+    def rollcall_names(self):
+        # 与课表的日期无关，跨天仍可点名。换班、解绑、撤销都会替换整个绑定。
+        obj = self.state.get('snapshot') or {}
+        binding = self.state.get('binding') or {}
+        if (not binding.get('deviceToken') or
+                obj.get('class', {}).get('id') != binding.get('classId')):
+            return None
+        return obj.get('rollcall')
+
+    def pick_student(self):
+        from random import choice
+        names = self.rollcall_names()
+        if names is None:
+            if self.online and self.snapshot:  # 兼容未升级的服务器
+                from services.cloud_store import CloudStore
+                return CloudStore(self).request('random-pick', {}).get('name')
+            return '请先联网同步名单'
+        return choice(names) if names else '无学生'
+
     def poll(self):
         if not self.active or self.pending or not self.state['binding'].get('deviceToken'):
             return
         brand = (self.state.get('snapshot') or {}).get('brand') or {}
-        self.pending = self.device('snapshot?brand=' + brand.get('version', ''), None, self.receive)
+        self.pending = self.device('snapshot?rollcall=1&brand=' + brand.get('version', ''), None, self.receive)
 
     def receive(self, status, obj):
         self.pending = None
@@ -264,6 +283,10 @@ class Cloud(QObject):
             if (status != 200 or obj['class']['id'] != self.state['binding']['classId']
                     or obj['date'] != date.today().isoformat()):
                 raise ValueError()
+            if 'rollcall' in obj:
+                names = obj['rollcall']
+                if not isinstance(names, list) or any(not isinstance(n, str) or not n.strip() for n in names):
+                    raise ValueError('无效点名名单')
             brand = dict(obj.get('brand') or {})
             old = previous.get('brand') or {}
             if brand.get('version') == old.get('version') and 'logo' not in brand:
@@ -272,11 +295,12 @@ class Cloud(QObject):
             version = (obj['date'], obj['revision'], brand.get('version'))
             # 生成时间每次轮询都会变，只比较影响展示与授权的内容。
             fields = ('date', 'revision', 'brand', 'class', 'classlist', 'lesson_times',
-                      'onduty', 'invalidDuty', 'messages', 'settings', 'policy')
+                      'onduty', 'invalidDuty', 'messages', 'settings', 'policy',
+                      'schedule_source', 'time_source', 'rollcall')
             updated = not self.snapshot or any(obj.get(k) != previous.get(k) for k in fields)
             stamp = datetime.now().isoformat(timespec='seconds')
             # 缓存提交前校验回执字段，避免坏通知替换上一份可用快照。
-            rows = [dict(id=m['id'], updated=m['updated_at']) for m in obj['messages'][:12]]
+            rows = [dict(id=m['id'], updated=m['updated_at']) for m in obj['messages'][:200 if 'rollcall' in obj else 12]]
             if updated:
                 prepared = display_data(obj)
                 if brand.get('logo'):

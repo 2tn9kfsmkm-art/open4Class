@@ -662,7 +662,7 @@ class MainV2(TopStripMixin, QWidget):
         self.ensurePolished()
         width = max(1, self.width())
         height = max(1, self.height())
-        key = (width, height)
+        key = (width, height, self.devicePixelRatioF(), self.logicalDpiX(), self.logicalDpiY())
         if key == self._responsive_key:
             return
         self._responsive_key = key
@@ -748,6 +748,9 @@ class MainV2(TopStripMixin, QWidget):
             QLayout.SizeConstraint.SetMinAndMaxSize)
         self._schedule_box.addStretch(1)
         self._schedule_box.insertStretch(0, 1)   # 上下弹簧：课表整体竖直居中
+        # 没有卡片时也要能添加当天的第一节课。
+        inner.mouseDoubleClickEvent = lambda event: self._edit_classlist(-1)
+        head.mouseDoubleClickEvent = inner.mouseDoubleClickEvent
         scroll.setWidget(inner)
         box.addWidget(scroll, 1)
         _transparent_scroll(scroll)
@@ -798,6 +801,8 @@ class MainV2(TopStripMixin, QWidget):
         box.setSpacing(12)
         self._duty_frame, self._duty_box, self._duty_scroll = _panel(
             '值日生', '今日安排', grid=True)
+        self._duty_scroll.widget().mouseDoubleClickEvent = lambda event: self._edit_onduty(-1)
+        self._duty_frame.mouseDoubleClickEvent = self._duty_scroll.widget().mouseDoubleClickEvent
         self._app_frame, self._app_box, self._app_scroll = _panel(
             '应用', '单击图标即可启动')
         self._app_frame.setObjectName('v2AppPanel')
@@ -1194,7 +1199,8 @@ class MainV2(TopStripMixin, QWidget):
 
     def _edit_onduty(self, row: int):
         view = self.main.onduty_tv
-        model = view.model()
+        model = (self._class_data().get('model_onduty_today')
+                 if getattr(getattr(self.main, 'cloud', None), 'active', False) else view.model())
         index = (model.index(row, 0)
                  if model is not None and 0 <= row < model.rowCount()
                  else QModelIndex())
@@ -1439,9 +1445,36 @@ def install_v2_layout(main):
     central = main.centralWidget()
 
     class _Follower(QObject):
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.settle = QTimer(self)
+            self.settle.setSingleShot(True)
+            self.settle.timeout.connect(self.reflow)
+
+        def reflow(self):
+            if main.isMinimized() or not central.isVisible():
+                return
+            # Windows 恢复全屏时，DPI 和客户区的事件可能分开到达。
+            # Qt 已经换算为逻辑像素，同尺寸恢复也要重算依赖视口的布局。
+            main.layout().activate()
+            v2.setGeometry(central.rect())
+            v2._responsive_key = v2._top_font_key = None
+            v2._signature = v2._duty_sig = v2._msg_sig = v2._cd_sig = None
+            v2._apply_responsive_metrics()
+            v2.layout().activate()
+            v2.refresh()
+
         def eventFilter(self, obj, event):
-            if event.type() == QEvent.Type.Resize:
-                v2.setGeometry(obj.rect())
+            kind = event.type()
+            if obj is central and kind == QEvent.Type.Resize:
+                v2.setGeometry(central.rect())
+            elif kind == QEvent.Type.WindowStateChange and obj is main:
+                if main.isMinimized():
+                    self.settle.stop()
+                elif event.oldState() & Qt.WindowState.WindowMinimized:
+                    self.settle.start(80)
+            elif kind == QEvent.Type.DevicePixelRatioChange:
+                self.settle.start(80)
             return False
 
     # 旧界面的所有子控件递归隐藏（表格常被包在中间容器里，只隐藏直接子控件会漏）
@@ -1462,6 +1495,7 @@ def install_v2_layout(main):
 
     follower = _Follower(central)
     central.installEventFilter(follower)
+    main.installEventFilter(follower)
     main._v2_follower = follower
     main._v2 = v2
     main._fullscreen_key = QShortcut(QKeySequence('F11'), main)

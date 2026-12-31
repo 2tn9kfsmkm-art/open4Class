@@ -253,3 +253,142 @@ def test_weekly_grant_restores_original_tab(qtbot, cloud):
     cloud.receive(200, snapshot())
     assert settings._nav_items['课程'].isHidden()
     assert settings._current_name == '班级同步'
+
+
+def settings_for(qtbot, cloud):
+    from PySide6.QtWidgets import QWidget
+    from ui.window.settings_window import SettingsDialog
+    parent = QWidget()
+    parent.cloud = cloud
+    qtbot.addWidget(parent)
+    return parent, SettingsDialog(parent)
+
+
+def test_settings_local_then_bound_then_unbound(qtbot, cloud):
+    cloud.local()
+    parent, settings = settings_for(qtbot, cloud)
+    local_name = settings.general_widget.full_le.text()
+    assert settings.general_widget.full_le.isEnabled()
+    cloud.state = {'binding': dict(server='http://127.0.0.1:8091', classId='test', deviceToken='test')}
+    data = snapshot(edit_weekly_lesson_times=True)
+    data['class']['short_name'] = '七四'
+    cloud.receive(200, data)
+    assert settings.general_widget.full_le.text() == '云端班级'
+    assert not hasattr(settings.general_widget, 'short_le')
+    assert settings._nav_items['课程'].isHidden()
+    assert not settings._nav_items['作息'].isHidden()
+    cloud.local()
+    assert settings.general_widget.full_le.isEnabled()
+    assert settings.general_widget.full_le.text() == local_name
+    assert not settings._nav_items['课程'].isHidden()
+
+
+def test_cloud_pages_save_sequentially_without_rebasing_external_edits(qtbot, cloud):
+    data = snapshot(edit_countdowns=True, edit_weekly_lesson_times=True)
+    cloud.receive(200, data)
+    cloud.poll = lambda: None
+    writes = []
+
+    def request(route, body, callback):
+        if body is None:
+            callback(200, dict(revision=1, rows=[]))
+        else:
+            writes.append((route, body['expectedRevision']))
+            callback(200, dict(revision=1+len(writes)))
+
+    cloud.device = request
+    parent, settings = settings_for(qtbot, cloud)
+    for name in ('作息', '倒计时'):
+        settings.navigation.setCurrentItem(settings._nav_items[name])
+    settings.countdown_widget.enabled_cb.setChecked(False)
+    assert settings._save_page('作息', settings.schedule_widget)
+    assert settings._save_page('倒计时', settings.countdown_widget)
+    assert writes == [('weekly/lesson-times', 1), ('edit/countdowns', 2)]
+    settings.countdown_widget.enabled_cb.setChecked(True)
+    cloud.receive(200, dict(data, revision=7))
+    settings._load_cloud_page('倒计时')
+    assert settings.countdown_widget.cloud_store.revision == 3
+    assert settings.countdown_widget.enabled_cb.isChecked()
+    settings._load_cloud_page('倒计时', force=True)
+    assert settings.countdown_widget.cloud_store.revision == 7
+    assert not settings.dirty_tabs()
+
+
+def test_today_only_time_change_does_not_freeze_courses(qtbot, cloud):
+    from PySide6.QtCore import QTime
+    data = snapshot(edit_today_classlist=True, edit_today_lesson_times=True)
+    data['classlist'].append(dict(lesson_index=4, course_name='英语'))
+    cloud.receive(200, data)
+    writes = []
+
+    def request(route, body, callback):
+        if body is None:
+            rows = data['lesson_times'] if route == 'edit/today' else [dict(name='数学'), dict(name='英语')]
+            callback(200, dict(revision=1, rows=rows))
+        else:
+            writes.append((route, body))
+            callback(200, dict(revision=2))
+
+    cloud.device = request
+    cloud.poll = lambda: None
+    dialog = today_dialog(cloud, 'classlist')
+    qtbot.addWidget(dialog)
+    dialog.save()
+    assert not writes
+    assert dialog.side_widget.collect()[3] == ('00:00', '00:00')
+    dialog.side_widget.time_edits(1)[1].setTime(QTime(9, 50))
+    dialog.save()
+    assert len(writes) == 1
+    assert writes[0][0] == 'today/lesson-times'
+    assert writes[0][1]['rows'] == [dict(data['lesson_times'][0], end_time='09:50')]
+
+
+def test_explicit_reset_can_remove_identical_override(qtbot, cloud):
+    data = snapshot(edit_today_lesson_times=True)
+    data['time_source'] = 'override'
+    cloud.receive(200, data)
+    writes = []
+
+    def request(route, body, callback):
+        if body is not None:
+            writes.append(body)
+        callback(200, dict(revision=1, rows=data['lesson_times']))
+
+    cloud.device = request
+    cloud.poll = lambda: None
+    dialog = today_dialog(cloud, 'lesson-times')
+    qtbot.addWidget(dialog)
+    dialog.side_widget.reset_btn.click()
+    dialog.save()
+    assert writes[0]['reset'] is True
+
+
+def test_rollcall_offline_and_unbind(cloud):
+    cloud.receive(200, dict(snapshot(), rollcall=['李四']))
+    cloud.device = lambda *a: pytest.fail('点名不应请求服务器')
+    cloud.receive(0, {})
+    assert cloud.pick_student() == '李四'
+    assert Cloud(repo=cloud.repo).pick_student() == '李四'
+    assert not cloud.can('edit_students')
+    cloud.receive(200, dict(snapshot(), rollcall=['王五']))
+    assert cloud.pick_student() == '王五'
+    cloud.receive(200, dict(snapshot(), rollcall=[]))
+    assert cloud.pick_student() == '无学生'
+    cloud.local()
+    assert cloud.rollcall_names() is None
+    assert cloud.repo.list_students() == ['本地学生']
+
+
+def test_weekends_and_duty_names(cloud):
+    cloud.receive(200, dict(snapshot(edit_today_onduty=True, edit_weekly_classlist=True),
+                            rollcall=['张三', '李四']))
+    store = CloudStore(cloud)
+    assert store.names('students') == ['张三', '李四']
+    store.lists['weekly_classlist'] = [dict(weekday=7, lesson_index=2, course_name='语文')]
+    assert store.load_classlist().iloc[1, 6] == '语文'
+
+
+def test_disabled_countdowns_migrate(cloud):
+    cfg = dict(countdowns_enabled=False, countdowns=[dict(label='考试', date='2028-01-01', enabled=False)],
+               onduty_jobs=['扫'], reminders_paused=True)
+    assert import_payload(cloud.repo, cfg)['settings'] == cfg

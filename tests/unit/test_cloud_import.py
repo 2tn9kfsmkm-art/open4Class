@@ -249,3 +249,10 @@ def test_summary_and_expiry_text():
     assert format_expiry('2026-11-11T15:37:39.829Z')
     assert format_expiry('') == ''
     assert format_expiry('not-a-date') == 'not-a-date'
+
+
+def test_old_class_names_are_normalized():
+    from services.cloud_import import _parse_info
+    assert _parse_info({'class_short_name': '七四'}) == {'class_full_name': '七四'}
+    assert _parse_info({'class_short_name': '七四', 'class_full_name': '七（4）班'}) == {
+        'class_full_name': '七（4）班'}
