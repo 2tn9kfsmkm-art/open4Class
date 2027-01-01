@@ -49,3 +49,5 @@ nuitka-crash-report.xml
 .git-msg.txt
 # Nuitka 本地缓存
 .nuitka-cache/
+
+论文写作/
